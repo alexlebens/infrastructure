@@ -1,4 +1,37 @@
 locals {
+  # Per-tier S3 definitions: single source for endpoints and admin API addresses.
+  # - endpoint: common external S3 endpoint, published to OpenBao at s3/<tier>/config
+  # - api_endpoint: S3 API address tofu itself uses (CORS/website calls); tiers a-c
+  # - admin:    Garage admin API used by tofu only (not published); tier d has none
+  s3_tiers = {
+    a = {
+      endpoint     = "https://a.s3.alexlebens.dev"
+      api_endpoint = "http://synology.alexlebens.dev:3900"
+      admin        = { host = "synology.alexlebens.dev:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
+    }
+    b = {
+      endpoint     = "https://b.s3.alexlebens.dev"
+      api_endpoint = "http://cluster-b.garage-b:3900"
+      admin        = { host = "cluster-b.garage-b:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
+    }
+    c = {
+      endpoint     = "https://c.s3.alexlebens.dev"
+      api_endpoint = "https://c.s3.alexlebens.dev"
+      admin        = { host = "garage-ps10rp.boreal-beaufort.ts.net:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
+    }
+    d = {
+      endpoint   = "https://s3.us-east-005.backblazeb2.com"
+      region     = "us-east-005"
+      path_style = false
+    }
+  }
+
   # Base directory where Helm charts are located
   helm_dir = "${path.root}/../../clusters/cl01tl/helm"
 

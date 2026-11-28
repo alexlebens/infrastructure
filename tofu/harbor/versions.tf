@@ -11,5 +11,9 @@ terraform {
       source  = "goharbor/harbor"
       version = "3.12.5"
     }
+    vault = {
+      source  = "hashicorp/vault"
+      version = "5.14.0"
+    }
   }
 }
