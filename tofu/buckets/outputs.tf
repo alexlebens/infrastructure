@@ -18,7 +18,6 @@ output "b_cl01tl_buckets" {
   }
 }
 
-
 output "c_ps10rp_buckets" {
   description = "Summary of provisioned Tier C (Raspberry Pi ps10rp) buckets"
   value = {

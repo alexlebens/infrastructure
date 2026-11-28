@@ -318,7 +318,7 @@ resource "vault_kv_secret_v2" "b_cl01tl_keys" {
       AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl[each.key].access_key_id
       AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl[each.key].secret_access_key
       AWS_REGION            = "garage"
-      ENDPOINT              = var.garage_b_cl01tl_s3_endpoint
+      ENDPOINT              = local.s3_tiers.b.api_endpoint
     },
     (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && var.volsync_restic_password_b_cl01tl != "" ? {
       RESTIC_PASSWORD = var.volsync_restic_password_b_cl01tl

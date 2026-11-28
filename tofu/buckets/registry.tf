@@ -79,8 +79,6 @@ resource "vault_kv_secret_v2" "s3_dataset_keys" {
   mount    = "secret"
   name     = "s3/${split("/", each.key)[0]}/keys/${each.value}"
 
-  # ENDPOINT is intentionally excluded (legacy tier B carries one); it lives
-  # only in s3/<tier>/config.
   data_json = jsonencode({
     for k, v in jsondecode(local.s3_legacy_dataset_payloads[each.key]) : k => v if k != "ENDPOINT"
   })

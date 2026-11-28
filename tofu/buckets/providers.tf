@@ -45,7 +45,7 @@ provider "aws" {
   alias  = "a_ps02sn"
   region = "garage"
   endpoints {
-    s3 = var.garage_a_ps02sn_s3_endpoint
+    s3 = local.s3_tiers.a.api_endpoint
   }
   skip_credentials_validation = true
   skip_requesting_account_id  = true
@@ -61,7 +61,7 @@ provider "aws" {
   alias  = "b_cl01tl"
   region = "garage"
   endpoints {
-    s3 = var.garage_b_cl01tl_s3_endpoint
+    s3 = local.s3_tiers.b.api_endpoint
   }
   skip_credentials_validation = true
   skip_requesting_account_id  = true
@@ -77,7 +77,7 @@ provider "aws" {
   alias  = "c_ps10rp"
   region = "garage"
   endpoints {
-    s3 = var.garage_c_ps10rp_s3_endpoint
+    s3 = local.s3_tiers.c.api_endpoint
   }
   skip_credentials_validation = true
   skip_requesting_account_id  = true

@@ -20,12 +20,6 @@ variable "garage_a_ps02sn_token" {
   default     = ""
 }
 
-variable "garage_a_ps02sn_s3_endpoint" {
-  description = "S3 API endpoint for Synology A"
-  type        = string
-  default     = "http://synology.alexlebens.dev:3900"
-}
-
 variable "garage_a_ps02sn_admin_access_key" {
   description = "S3 Admin Access Key for Synology A (for CORS/Website S3 calls)"
   type        = string
@@ -50,12 +44,6 @@ variable "garage_b_cl01tl_token" {
   default     = ""
 }
 
-variable "garage_b_cl01tl_s3_endpoint" {
-  description = "S3 API endpoint for Cluster B"
-  type        = string
-  default     = "http://cluster-b.garage-b:3900"
-}
-
 variable "garage_b_cl01tl_admin_access_key" {
   description = "S3 Admin Access Key for Cluster B (for CORS/Website S3 calls)"
   type        = string
@@ -78,12 +66,6 @@ variable "garage_c_ps10rp_token" {
   type        = string
   sensitive   = true
   default     = ""
-}
-
-variable "garage_c_ps10rp_s3_endpoint" {
-  description = "S3 API endpoint for Raspberry Pi"
-  type        = string
-  default     = "https://c.s3.alexlebens.dev"
 }
 
 variable "garage_c_ps10rp_admin_access_key" {
@@ -175,26 +157,4 @@ variable "volsync_restic_password_d_cs01bb" {
   type        = string
   sensitive   = true
   default     = ""
-}
-
-# ==============================================================================
-# S3 Registry: common external endpoints (published to OpenBao at s3/<tier>/config)
-# ==============================================================================
-
-variable "s3_a_endpoint" {
-  description = "Common external S3 endpoint for Tier A (published to OpenBao)"
-  type        = string
-  default     = "https://a.s3.alexlebens.dev"
-}
-
-variable "s3_b_endpoint" {
-  description = "Common external S3 endpoint for Tier B (published to OpenBao)"
-  type        = string
-  default     = "https://b.s3.alexlebens.dev"
-}
-
-variable "s3_c_endpoint" {
-  description = "Common external S3 endpoint for Tier C (published to OpenBao)"
-  type        = string
-  default     = "https://c.s3.alexlebens.dev"
 }

@@ -1,25 +1,29 @@
 locals {
   # Per-tier S3 definitions: single source for endpoints and admin API addresses.
   # - endpoint: common external S3 endpoint, published to OpenBao at s3/<tier>/config
+  # - api_endpoint: S3 API address tofu itself uses (CORS/website calls); tiers a-c
   # - admin:    Garage admin API used by tofu only (not published); tier d has none
   s3_tiers = {
     a = {
-      endpoint   = var.s3_a_endpoint
-      region     = "garage"
-      path_style = true
-      admin      = { host = "synology.alexlebens.dev:3903", scheme = "http" }
+      endpoint     = "https://a.s3.alexlebens.dev"
+      api_endpoint = "http://synology.alexlebens.dev:3900"
+      admin        = { host = "synology.alexlebens.dev:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
     }
     b = {
-      endpoint   = var.s3_b_endpoint
-      region     = "garage"
-      path_style = true
-      admin      = { host = "cluster-b.garage-b:3903", scheme = "http" }
+      endpoint     = "https://b.s3.alexlebens.dev"
+      api_endpoint = "http://cluster-b.garage-b:3900"
+      admin        = { host = "cluster-b.garage-b:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
     }
     c = {
-      endpoint   = var.s3_c_endpoint
-      region     = "garage"
-      path_style = true
-      admin      = { host = "garage-ps10rp.boreal-beaufort.ts.net:3903", scheme = "http" }
+      endpoint     = "https://c.s3.alexlebens.dev"
+      api_endpoint = "https://c.s3.alexlebens.dev"
+      admin        = { host = "garage-ps10rp.boreal-beaufort.ts.net:3903", scheme = "http" }
+      region       = "garage"
+      path_style   = true
     }
     d = {
       endpoint   = var.backblaze_d_cs01bb_endpoint
