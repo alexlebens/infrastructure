@@ -105,7 +105,7 @@ variable "backblaze_d_cs01bb_secret_access_key" {
 variable "openbao_address" {
   description = "OpenBao address"
   type        = string
-  default     = "http://openbao-internal.openbao:8200"
+  default     = ""
 }
 
 variable "openbao_token" {
