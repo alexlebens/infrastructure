@@ -294,8 +294,8 @@ resource "vault_kv_secret_v2" "a_ps02sn_keys" {
       AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn[each.key].secret_access_key
       AWS_REGION            = "garage"
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) ? {
-      RESTIC_PASSWORD = local.restic_password.a
+    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "a") ? {
+      RESTIC_PASSWORD = local.restic_password["a"]
     } : {}
   ))
 }
@@ -320,8 +320,8 @@ resource "vault_kv_secret_v2" "b_cl01tl_keys" {
       AWS_REGION            = "garage"
       ENDPOINT              = local.s3_tiers.b.api_endpoint
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) ? {
-      RESTIC_PASSWORD = local.restic_password.b
+    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "b") ? {
+      RESTIC_PASSWORD = local.restic_password["b"]
     } : {}
   ))
 }
@@ -340,8 +340,8 @@ resource "vault_kv_secret_v2" "c_ps10rp_keys" {
       AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp[each.key].secret_access_key
       AWS_REGION            = "garage"
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) ? {
-      RESTIC_PASSWORD = local.restic_password.c
+    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "c") ? {
+      RESTIC_PASSWORD = local.restic_password["c"]
     } : {}
   ))
 }
@@ -360,8 +360,8 @@ resource "vault_kv_secret_v2" "d_cs01bb_keys" {
       AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb[each.key].application_key
       AWS_REGION            = local.s3_tiers.d.region
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync") || startswith(each.value.backups.d_cs01bb.destination_bucket, "volsync")) ? {
-      RESTIC_PASSWORD = local.restic_password.d
+    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync") || startswith(each.value.backups.d_cs01bb.destination_bucket, "volsync")) && contains(keys(local.restic_password), "d") ? {
+      RESTIC_PASSWORD = local.restic_password["d"]
     } : {}
   ))
 }

@@ -17,6 +17,19 @@ locals {
     c = "ps10rp"
     d = "cs01bb"
   }
+
+  # Only read volsync/restic/<id> for tiers that actually have a volsync bucket
+  volsync_tiers = {
+    for t, id in local.s3_ids : t => id
+    if anytrue([
+      for k, b in(
+        t == "a" ? local.a_ps02sn_buckets :
+        t == "b" ? local.b_cl01tl_buckets :
+        t == "c" ? local.c_ps10rp_buckets :
+        local.d_cs01bb_buckets
+      ) : k == "volsync" || startswith(b.bucket_name, "volsync") || startswith(try(b.backups.d_cs01bb.destination_bucket, ""), "volsync")
+    ])
+  }
 }
 
 data "vault_kv_secret_v2" "garage_token" {
@@ -31,7 +44,7 @@ ephemeral "vault_kv_secret_v2" "b2_admin" {
 }
 
 data "vault_kv_secret_v2" "restic" {
-  for_each = local.s3_ids
+  for_each = local.volsync_tiers
   mount    = "secret"
   name     = "volsync/restic/${each.value}"
 }
