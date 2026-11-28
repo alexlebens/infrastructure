@@ -1,7 +1,7 @@
 variable "harbor_url" {
   description = "Harbor external URL"
   type        = string
-  default     = "https://harbor.alexlebens.dev"
+  default     = ""
 }
 
 variable "harbor_username" {
