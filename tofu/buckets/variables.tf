@@ -85,18 +85,6 @@ variable "garage_c_ps10rp_admin_secret_key" {
 # Tier D: (cs01bb)
 # ==============================================================================
 
-variable "backblaze_d_cs01bb_region" {
-  description = "Backblaze B2 AWS region"
-  type        = string
-  default     = "us-east-005"
-}
-
-variable "backblaze_d_cs01bb_endpoint" {
-  description = "Backblaze B2 S3 API endpoint"
-  type        = string
-  default     = "https://s3.us-east-005.backblazeb2.com"
-}
-
 variable "backblaze_d_cs01bb_access_key_id" {
   description = "Backblaze B2 Application Key ID"
   type        = string

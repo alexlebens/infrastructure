@@ -26,8 +26,8 @@ locals {
       path_style   = true
     }
     d = {
-      endpoint   = var.backblaze_d_cs01bb_endpoint
-      region     = var.backblaze_d_cs01bb_region
+      endpoint   = "https://s3.us-east-005.backblazeb2.com"
+      region     = "us-east-005"
       path_style = false
     }
   }

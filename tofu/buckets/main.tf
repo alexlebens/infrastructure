@@ -358,7 +358,7 @@ resource "vault_kv_secret_v2" "d_cs01bb_keys" {
       BUCKET_NAME           = each.value.backups.d_cs01bb.destination_bucket
       AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb[each.key].application_key_id
       AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb[each.key].application_key
-      AWS_REGION            = var.backblaze_d_cs01bb_region
+      AWS_REGION            = local.s3_tiers.d.region
     },
     (each.key == "volsync" || startswith(each.value.bucket_name, "volsync") || startswith(each.value.backups.d_cs01bb.destination_bucket, "volsync")) && var.volsync_restic_password_d_cs01bb != "" ? {
       RESTIC_PASSWORD = var.volsync_restic_password_d_cs01bb
