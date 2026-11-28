@@ -5,24 +5,24 @@
 # Tier A: (ps02sn)
 provider "garage" {
   alias  = "a_ps02sn"
-  host   = var.garage_a_ps02sn_host
-  scheme = var.garage_a_ps02sn_scheme
+  host   = local.s3_tiers.a.admin.host
+  scheme = local.s3_tiers.a.admin.scheme
   token  = var.garage_a_ps02sn_token
 }
 
 # Tier B: (cl01tl - garage-b)
 provider "garage" {
   alias  = "b_cl01tl"
-  host   = var.garage_b_cl01tl_host
-  scheme = var.garage_b_cl01tl_scheme
+  host   = local.s3_tiers.b.admin.host
+  scheme = local.s3_tiers.b.admin.scheme
   token  = var.garage_b_cl01tl_token
 }
 
 # Tier C: (ps10rp)
 provider "garage" {
   alias  = "c_ps10rp"
-  host   = var.garage_c_ps10rp_host
-  scheme = var.garage_c_ps10rp_scheme
+  host   = local.s3_tiers.c.admin.host
+  scheme = local.s3_tiers.c.admin.scheme
   token  = var.garage_c_ps10rp_token
 }
 

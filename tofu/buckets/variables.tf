@@ -13,18 +13,6 @@ variable "gitea_token" {
 # Tier A: (ps02sn)
 # ==============================================================================
 
-variable "garage_a_ps02sn_host" {
-  description = "Host and port for Garage Admin API on Synology A (ps02sn)"
-  type        = string
-  default     = "synology.alexlebens.dev:3903"
-}
-
-variable "garage_a_ps02sn_scheme" {
-  description = "Scheme for Garage Admin API on Synology A (http or https)"
-  type        = string
-  default     = "http"
-}
-
 variable "garage_a_ps02sn_token" {
   description = "Admin token for Garage on Synology A"
   type        = string
@@ -55,18 +43,6 @@ variable "garage_a_ps02sn_admin_secret_key" {
 # Tier B: (cl01tl - garage-b)
 # ==============================================================================
 
-variable "garage_b_cl01tl_host" {
-  description = "Host and port for Garage Admin API on Cluster B (cl01tl)"
-  type        = string
-  default     = "cluster-b.garage-b:3903"
-}
-
-variable "garage_b_cl01tl_scheme" {
-  description = "Scheme for Garage Admin API on Cluster B (http or https)"
-  type        = string
-  default     = "http"
-}
-
 variable "garage_b_cl01tl_token" {
   description = "Admin token for Garage on Cluster B"
   type        = string
@@ -96,18 +72,6 @@ variable "garage_b_cl01tl_admin_secret_key" {
 # ==============================================================================
 # Tier C: (ps10rp)
 # ==============================================================================
-
-variable "garage_c_ps10rp_host" {
-  description = "Host and port for Garage Admin API on Raspberry Pi (ps10rp)"
-  type        = string
-  default     = "garage-ps10rp.boreal-beaufort.ts.net:3903"
-}
-
-variable "garage_c_ps10rp_scheme" {
-  description = "Scheme for Garage Admin API on Raspberry Pi (http or https)"
-  type        = string
-  default     = "http"
-}
 
 variable "garage_c_ps10rp_token" {
   description = "Admin token for Garage on Raspberry Pi"
@@ -211,4 +175,26 @@ variable "volsync_restic_password_d_cs01bb" {
   type        = string
   sensitive   = true
   default     = ""
+}
+
+# ==============================================================================
+# S3 Registry: common external endpoints (published to OpenBao at s3/<tier>/config)
+# ==============================================================================
+
+variable "s3_a_endpoint" {
+  description = "Common external S3 endpoint for Tier A (published to OpenBao)"
+  type        = string
+  default     = "https://a.s3.alexlebens.dev"
+}
+
+variable "s3_b_endpoint" {
+  description = "Common external S3 endpoint for Tier B (published to OpenBao)"
+  type        = string
+  default     = "https://b.s3.alexlebens.dev"
+}
+
+variable "s3_c_endpoint" {
+  description = "Common external S3 endpoint for Tier C (published to OpenBao)"
+  type        = string
+  default     = "https://c.s3.alexlebens.dev"
 }
