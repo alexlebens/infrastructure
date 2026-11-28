@@ -7,7 +7,7 @@
 #   secret/s3/<tier>/config            ENDPOINT, REGION, PATH_STYLE
 #   secret/s3/<tier>/keys/<dataset>    same payload as the legacy keys path, without ENDPOINT
 #   secret/s3/<tier>/keys/admin|read   same payload as the legacy keys path, without ENDPOINT
-#   secret/s3/<tier>/token/admin       ADMIN_TOKEN (Garage admin API; tiers a-c, only when set)
+#   secret/s3/<tier>/token/admin       ADMIN_TOKEN (Garage admin API; tiers a-c)
 #
 # ENDPOINT lives only in config (never in key entries) and is always the common external (TLS) address so it resolves from
 # every cluster and off-cluster tool.
@@ -41,15 +41,6 @@ locals {
     { for k, r in vault_kv_secret_v2.c_ps10rp_keys : "c/${k}" => r.data_json },
     { for k, r in vault_kv_secret_v2.d_cs01bb_keys : "d/${k}" => r.data_json },
   )
-
-  # Garage admin API tokens by tier (empty when not supplied, e.g. mock/plan runs)
-  s3_admin_tokens = {
-    a = var.garage_a_ps02sn_token
-    b = var.garage_b_cl01tl_token
-    c = var.garage_c_ps10rp_token
-  }
-
-  s3_admin_token_tiers = toset([for t, v in local.s3_admin_tokens : t if nonsensitive(v != "")])
 
   s3_legacy_instance_payloads = {
     "a/admin" = vault_kv_secret_v2.a_ps02sn_admin_key.data_json
@@ -95,11 +86,11 @@ resource "vault_kv_secret_v2" "s3_instance_keys" {
 }
 
 resource "vault_kv_secret_v2" "s3_admin_token" {
-  for_each = local.s3_admin_token_tiers
+  for_each = local.garage_tokens
   mount    = "secret"
   name     = "s3/${each.key}/token/admin"
 
   data_json = jsonencode({
-    ADMIN_TOKEN = local.s3_admin_tokens[each.key]
+    ADMIN_TOKEN = each.value
   })
 }

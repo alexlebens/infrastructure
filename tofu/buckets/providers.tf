@@ -7,7 +7,7 @@ provider "garage" {
   alias  = "a_ps02sn"
   host   = local.s3_tiers.a.admin.host
   scheme = local.s3_tiers.a.admin.scheme
-  token  = var.garage_a_ps02sn_token
+  token  = local.garage_tokens.a
 }
 
 # Tier B: (cl01tl - garage-b)
@@ -15,7 +15,7 @@ provider "garage" {
   alias  = "b_cl01tl"
   host   = local.s3_tiers.b.admin.host
   scheme = local.s3_tiers.b.admin.scheme
-  token  = var.garage_b_cl01tl_token
+  token  = local.garage_tokens.b
 }
 
 # Tier C: (ps10rp)
@@ -23,7 +23,7 @@ provider "garage" {
   alias  = "c_ps10rp"
   host   = local.s3_tiers.c.admin.host
   scheme = local.s3_tiers.c.admin.scheme
-  token  = var.garage_c_ps10rp_token
+  token  = local.garage_tokens.c
 }
 
 # ==============================================================================
@@ -52,8 +52,8 @@ provider "aws" {
   skip_metadata_api_check     = true
   skip_region_validation      = true
   s3_use_path_style           = true
-  access_key                  = var.garage_a_ps02sn_admin_access_key != "" ? var.garage_a_ps02sn_admin_access_key : "mock_access_key"
-  secret_key                  = var.garage_a_ps02sn_admin_secret_key != "" ? var.garage_a_ps02sn_admin_secret_key : "mock_secret_key"
+  access_key                  = garage_key.a_ps02sn_admin.access_key_id
+  secret_key                  = garage_key.a_ps02sn_admin.secret_access_key
 }
 
 # Tier B: (cl01tl - garage-b) S3 API
@@ -68,8 +68,8 @@ provider "aws" {
   skip_metadata_api_check     = true
   skip_region_validation      = true
   s3_use_path_style           = true
-  access_key                  = var.garage_b_cl01tl_admin_access_key != "" ? var.garage_b_cl01tl_admin_access_key : "mock_access_key"
-  secret_key                  = var.garage_b_cl01tl_admin_secret_key != "" ? var.garage_b_cl01tl_admin_secret_key : "mock_secret_key"
+  access_key                  = garage_key.b_cl01tl_admin.access_key_id
+  secret_key                  = garage_key.b_cl01tl_admin.secret_access_key
 }
 
 # Tier C: (ps10rp) S3 API
@@ -84,8 +84,8 @@ provider "aws" {
   skip_metadata_api_check     = true
   skip_region_validation      = true
   s3_use_path_style           = true
-  access_key                  = var.garage_c_ps10rp_admin_access_key != "" ? var.garage_c_ps10rp_admin_access_key : "mock_access_key"
-  secret_key                  = var.garage_c_ps10rp_admin_secret_key != "" ? var.garage_c_ps10rp_admin_secret_key : "mock_secret_key"
+  access_key                  = garage_key.c_ps10rp_admin.access_key_id
+  secret_key                  = garage_key.c_ps10rp_admin.secret_access_key
 }
 
 # ==============================================================================
@@ -94,6 +94,6 @@ provider "aws" {
 
 # Tier D: (cs01bb) B2 API
 provider "b2" {
-  application_key_id = var.backblaze_d_cs01bb_access_key_id != "" ? var.backblaze_d_cs01bb_access_key_id : "mock_access_key"
-  application_key    = var.backblaze_d_cs01bb_secret_access_key != "" ? var.backblaze_d_cs01bb_secret_access_key : "mock_secret_key"
+  application_key_id = ephemeral.vault_kv_secret_v2.b2_admin.data["AWS_ACCESS_KEY_ID"]
+  application_key    = ephemeral.vault_kv_secret_v2.b2_admin.data["AWS_SECRET_ACCESS_KEY"]
 }
