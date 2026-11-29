@@ -49,6 +49,20 @@ locals {
     "b/read"  = vault_kv_secret_v2.b_cl01tl_read_key.data_json
     "c/admin" = vault_kv_secret_v2.c_ps10rp_admin_key.data_json
     "c/read"  = vault_kv_secret_v2.c_ps10rp_read_key.data_json
+    "d/admin" = jsonencode({
+      AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb_admin.application_key_id
+      AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb_admin.application_key
+      ACCESS_KEY_ID         = b2_application_key.d_cs01bb_admin.application_key_id
+      ACCESS_SECRET_KEY     = b2_application_key.d_cs01bb_admin.application_key
+      AWS_REGION            = local.s3_tiers.d.region
+    })
+    "d/read" = jsonencode({
+      AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb_read.application_key_id
+      AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb_read.application_key
+      ACCESS_KEY_ID         = b2_application_key.d_cs01bb_read.application_key_id
+      ACCESS_SECRET_KEY     = b2_application_key.d_cs01bb_read.application_key
+      AWS_REGION            = local.s3_tiers.d.region
+    })
   }
 }
 

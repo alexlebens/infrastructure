@@ -269,6 +269,16 @@ resource "b2_application_key" "d_cs01bb" {
   bucket_ids   = [b2_bucket.d_cs01bb[each.key].id]
 }
 
+resource "b2_application_key" "d_cs01bb_admin" {
+  key_name     = "s3-d-admin-key"
+  capabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"]
+}
+
+resource "b2_application_key" "d_cs01bb_read" {
+  key_name     = "s3-d-read-key"
+  capabilities = ["listBuckets", "listFiles", "readFiles"]
+}
+
 # ==============================================================================
 # OpenBao (Vault KV) Secrets Management
 #
