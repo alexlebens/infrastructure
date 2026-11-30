@@ -40,7 +40,7 @@ output "d_cs01bb_buckets" {
 }
 
 output "instance_keys" {
-  description = "Summary of Admin and Read key IDs across all Garage instances"
+  description = "Summary of Admin and Read key IDs across all S3 tiers"
   value = {
     a_ps02sn = {
       admin_access_key_id = garage_key.a_ps02sn_admin.access_key_id
@@ -53,6 +53,10 @@ output "instance_keys" {
     c_ps10rp = {
       admin_access_key_id = garage_key.c_ps10rp_admin.access_key_id
       read_access_key_id  = garage_key.c_ps10rp_read.access_key_id
+    }
+    d_cs01bb = {
+      admin_access_key_id = b2_application_key.d_cs01bb_admin.application_key_id
+      read_access_key_id  = b2_application_key.d_cs01bb_read.application_key_id
     }
   }
 }

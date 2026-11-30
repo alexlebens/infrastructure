@@ -280,178 +280,173 @@ resource "b2_application_key" "d_cs01bb_read" {
 }
 
 # ==============================================================================
-# OpenBao (Vault KV) Secrets Management
+# OpenBao (Vault KV) S3 Registry
 #
-# Standardized Path Scheme: /<id>/<service>/keys/<dataset-id>
-# - ps02sn/garage/keys/<dataset-id>
-# - cl01tl/garage/keys/<dataset-id>
-# - ps10rp/garage/keys/<dataset-id>
-# - cs01bb/s3/keys/<dataset-id>
-# Contains BUCKET_NAME, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
+# Tier-letter based discovery (mount "secret"):
+# - s3/<tier>/config            ENDPOINT, REGION, AWS_REGION, PATH_STYLE
+# - s3/<tier>/keys/<dataset>    BUCKET_NAME, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (+ RESTIC_PASSWORD for volsync)
+# - s3/<tier>/keys/admin|read   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, ACCESS_KEY_ID, ACCESS_SECRET_KEY, AWS_REGION
+# - s3/<tier>/token/admin       ADMIN_TOKEN (Garage admin API; tiers a-c)
 # ==============================================================================
 
-# --- Tier A: (ps02sn/garage/keys/<id>) ---
+locals {
+  # Dataset keys by "<tier>/<dataset>". Names (non-sensitive, used for for_each)
+  # and payloads (sensitive data_json) are kept in separate maps.
+  s3_dataset_names = merge(
+    { for k, b in local.a_ps02sn_buckets : "a/${k}" => b.bucket_name },
+    { for k, b in local.b_cl01tl_buckets : "b/${k}" => b.bucket_name },
+    { for k, b in local.c_ps10rp_buckets : "c/${k}" => b.bucket_name },
+    { for k, b in local.d_cs01bb_buckets : "d/${k}" => b.bucket_name },
+  )
 
-resource "vault_kv_secret_v2" "a_ps02sn_keys" {
-  for_each = local.a_ps02sn_buckets
-  mount    = "secret"
-  name     = "ps02sn/garage/keys/${each.value.bucket_name}"
-
-  data_json = jsonencode(merge(
+  s3_dataset_payloads = merge(
     {
-      BUCKET_NAME           = each.value.bucket_name
-      AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn[each.key].access_key_id
-      AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn[each.key].secret_access_key
-      AWS_REGION            = "garage"
+      for k, b in local.a_ps02sn_buckets : "a/${k}" => jsonencode(merge(
+        {
+          BUCKET_NAME           = b.bucket_name
+          AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn[k].access_key_id
+          AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn[k].secret_access_key
+          AWS_REGION            = local.s3_tiers.a.region
+        },
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "a") ? {
+          RESTIC_PASSWORD = local.restic_password["a"]
+        } : {}
+      ))
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "a") ? {
-      RESTIC_PASSWORD = local.restic_password["a"]
-    } : {}
-  ))
-}
-
-# --- Tier B: (cl01tl/garage/keys/<id>) ---
-
-moved {
-  from = vault_kv_secret_v2.b_garage_b_keys
-  to   = vault_kv_secret_v2.b_cl01tl_keys
-}
-
-resource "vault_kv_secret_v2" "b_cl01tl_keys" {
-  for_each = local.b_cl01tl_buckets
-  mount    = "secret"
-  name     = "cl01tl/garage/keys/${each.value.bucket_name}"
-
-  data_json = jsonencode(merge(
     {
-      BUCKET_NAME           = each.value.bucket_name
-      AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl[each.key].access_key_id
-      AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl[each.key].secret_access_key
-      AWS_REGION            = "garage"
-      ENDPOINT              = local.s3_tiers.b.api_endpoint
+      for k, b in local.b_cl01tl_buckets : "b/${k}" => jsonencode(merge(
+        {
+          BUCKET_NAME           = b.bucket_name
+          AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl[k].access_key_id
+          AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl[k].secret_access_key
+          AWS_REGION            = local.s3_tiers.b.region
+        },
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "b") ? {
+          RESTIC_PASSWORD = local.restic_password["b"]
+        } : {}
+      ))
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "b") ? {
-      RESTIC_PASSWORD = local.restic_password["b"]
-    } : {}
-  ))
-}
-
-# --- Tier C: (ps10rp/garage/keys/<id>) ---
-
-resource "vault_kv_secret_v2" "c_ps10rp_keys" {
-  for_each = local.c_ps10rp_buckets
-  mount    = "secret"
-  name     = "ps10rp/garage/keys/${each.value.bucket_name}"
-
-  data_json = jsonencode(merge(
     {
-      BUCKET_NAME           = each.value.bucket_name
-      AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp[each.key].access_key_id
-      AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp[each.key].secret_access_key
-      AWS_REGION            = "garage"
+      for k, b in local.c_ps10rp_buckets : "c/${k}" => jsonencode(merge(
+        {
+          BUCKET_NAME           = b.bucket_name
+          AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp[k].access_key_id
+          AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp[k].secret_access_key
+          AWS_REGION            = local.s3_tiers.c.region
+        },
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "c") ? {
+          RESTIC_PASSWORD = local.restic_password["c"]
+        } : {}
+      ))
     },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync")) && contains(keys(local.restic_password), "c") ? {
-      RESTIC_PASSWORD = local.restic_password["c"]
-    } : {}
-  ))
-}
-
-# --- Tier D: (cs01bb/s3/keys/<id>) ---
-
-resource "vault_kv_secret_v2" "d_cs01bb_keys" {
-  for_each = local.d_cs01bb_buckets
-  mount    = "secret"
-  name     = "cs01bb/s3/keys/${each.value.bucket_name}"
-
-  data_json = jsonencode(merge(
     {
-      BUCKET_NAME           = each.value.backups.d_cs01bb.destination_bucket
-      AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb[each.key].application_key_id
-      AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb[each.key].application_key
+      for k, b in local.d_cs01bb_buckets : "d/${k}" => jsonencode(merge(
+        {
+          BUCKET_NAME           = b.backups.d_cs01bb.destination_bucket
+          AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb[k].application_key_id
+          AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb[k].application_key
+          AWS_REGION            = local.s3_tiers.d.region
+        },
+        (k == "volsync" || startswith(b.bucket_name, "volsync") || startswith(b.backups.d_cs01bb.destination_bucket, "volsync")) && contains(keys(local.restic_password), "d") ? {
+          RESTIC_PASSWORD = local.restic_password["d"]
+        } : {}
+      ))
+    },
+  )
+
+  s3_instance_payloads = {
+    "a/admin" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn_admin.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn_admin.secret_access_key
+      ACCESS_KEY_ID         = garage_key.a_ps02sn_admin.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.a_ps02sn_admin.secret_access_key
+      AWS_REGION            = local.s3_tiers.a.region
+    })
+    "a/read" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn_read.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn_read.secret_access_key
+      ACCESS_KEY_ID         = garage_key.a_ps02sn_read.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.a_ps02sn_read.secret_access_key
+      AWS_REGION            = local.s3_tiers.a.region
+    })
+    "b/admin" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl_admin.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl_admin.secret_access_key
+      ACCESS_KEY_ID         = garage_key.b_cl01tl_admin.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.b_cl01tl_admin.secret_access_key
+      AWS_REGION            = local.s3_tiers.b.region
+    })
+    "b/read" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl_read.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl_read.secret_access_key
+      ACCESS_KEY_ID         = garage_key.b_cl01tl_read.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.b_cl01tl_read.secret_access_key
+      AWS_REGION            = local.s3_tiers.b.region
+    })
+    "c/admin" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp_admin.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp_admin.secret_access_key
+      ACCESS_KEY_ID         = garage_key.c_ps10rp_admin.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.c_ps10rp_admin.secret_access_key
+      AWS_REGION            = local.s3_tiers.c.region
+    })
+    "c/read" = jsonencode({
+      AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp_read.access_key_id
+      AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp_read.secret_access_key
+      ACCESS_KEY_ID         = garage_key.c_ps10rp_read.access_key_id
+      ACCESS_SECRET_KEY     = garage_key.c_ps10rp_read.secret_access_key
+      AWS_REGION            = local.s3_tiers.c.region
+    })
+    "d/admin" = jsonencode({
+      AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb_admin.application_key_id
+      AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb_admin.application_key
+      ACCESS_KEY_ID         = b2_application_key.d_cs01bb_admin.application_key_id
+      ACCESS_SECRET_KEY     = b2_application_key.d_cs01bb_admin.application_key
       AWS_REGION            = local.s3_tiers.d.region
-    },
-    (each.key == "volsync" || startswith(each.value.bucket_name, "volsync") || startswith(each.value.backups.d_cs01bb.destination_bucket, "volsync")) && contains(keys(local.restic_password), "d") ? {
-      RESTIC_PASSWORD = local.restic_password["d"]
-    } : {}
-  ))
+    })
+    "d/read" = jsonencode({
+      AWS_ACCESS_KEY_ID     = b2_application_key.d_cs01bb_read.application_key_id
+      AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb_read.application_key
+      ACCESS_KEY_ID         = b2_application_key.d_cs01bb_read.application_key_id
+      ACCESS_SECRET_KEY     = b2_application_key.d_cs01bb_read.application_key
+      AWS_REGION            = local.s3_tiers.d.region
+    })
+  }
 }
 
-# --- Instance Admin & Read Keys ---
-
-resource "vault_kv_secret_v2" "a_ps02sn_admin_key" {
-  mount = "secret"
-  name  = "ps02sn/garage/keys/admin"
+resource "vault_kv_secret_v2" "s3_config" {
+  for_each = local.s3_tiers
+  mount    = "secret"
+  name     = "s3/${each.key}/config"
 
   data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn_admin.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn_admin.secret_access_key
-    ACCESS_KEY_ID         = garage_key.a_ps02sn_admin.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.a_ps02sn_admin.secret_access_key
-    AWS_REGION            = "garage"
+    ENDPOINT   = each.value.endpoint
+    REGION     = each.value.region
+    AWS_REGION = each.value.region
+    PATH_STYLE = each.value.path_style
   })
 }
 
-resource "vault_kv_secret_v2" "a_ps02sn_read_key" {
-  mount = "secret"
-  name  = "ps02sn/garage/keys/read"
-
-  data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.a_ps02sn_read.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn_read.secret_access_key
-    ACCESS_KEY_ID         = garage_key.a_ps02sn_read.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.a_ps02sn_read.secret_access_key
-    AWS_REGION            = "garage"
-  })
+resource "vault_kv_secret_v2" "s3_dataset_keys" {
+  for_each  = local.s3_dataset_names
+  mount     = "secret"
+  name      = "s3/${split("/", each.key)[0]}/keys/${each.value}"
+  data_json = local.s3_dataset_payloads[each.key]
 }
 
-resource "vault_kv_secret_v2" "b_cl01tl_admin_key" {
-  mount = "secret"
-  name  = "cl01tl/garage/keys/admin"
-
-  data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl_admin.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl_admin.secret_access_key
-    ACCESS_KEY_ID         = garage_key.b_cl01tl_admin.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.b_cl01tl_admin.secret_access_key
-    AWS_REGION            = "garage"
-  })
+resource "vault_kv_secret_v2" "s3_instance_keys" {
+  for_each  = toset(keys(local.s3_instance_payloads))
+  mount     = "secret"
+  name      = "s3/${split("/", each.key)[0]}/keys/${split("/", each.key)[1]}"
+  data_json = local.s3_instance_payloads[each.key]
 }
 
-resource "vault_kv_secret_v2" "b_cl01tl_read_key" {
-  mount = "secret"
-  name  = "cl01tl/garage/keys/read"
+resource "vault_kv_secret_v2" "s3_admin_token" {
+  for_each = local.garage_tokens
+  mount    = "secret"
+  name     = "s3/${each.key}/token/admin"
 
   data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.b_cl01tl_read.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl_read.secret_access_key
-    ACCESS_KEY_ID         = garage_key.b_cl01tl_read.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.b_cl01tl_read.secret_access_key
-    AWS_REGION            = "garage"
-  })
-}
-
-resource "vault_kv_secret_v2" "c_ps10rp_admin_key" {
-  mount = "secret"
-  name  = "ps10rp/garage/keys/admin"
-
-  data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp_admin.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp_admin.secret_access_key
-    ACCESS_KEY_ID         = garage_key.c_ps10rp_admin.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.c_ps10rp_admin.secret_access_key
-    AWS_REGION            = "garage"
-  })
-}
-
-resource "vault_kv_secret_v2" "c_ps10rp_read_key" {
-  mount = "secret"
-  name  = "ps10rp/garage/keys/read"
-
-  data_json = jsonencode({
-    AWS_ACCESS_KEY_ID     = garage_key.c_ps10rp_read.access_key_id
-    AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp_read.secret_access_key
-    ACCESS_KEY_ID         = garage_key.c_ps10rp_read.access_key_id
-    ACCESS_SECRET_KEY     = garage_key.c_ps10rp_read.secret_access_key
-    AWS_REGION            = "garage"
+    ADMIN_TOKEN = each.value
   })
 }
