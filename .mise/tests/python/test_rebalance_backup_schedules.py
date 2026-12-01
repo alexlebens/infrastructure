@@ -718,10 +718,31 @@ def test_real_repo_postgres_naming_matches_chart(project_root: Path):
     assert find_postgres_naming_violations(helm_dir) == []
 
 
-def test_real_repo_discovers_all_cl01tl_postgres_targets(real_rows: list[dict]):
-    pg_apps = {r["app"] for r in real_rows if r["kind"] == "Postgres"}
-    assert {"blocky", "memos", "outline", "pipedash", "streamystats"} <= pg_apps
-    assert len([r for r in real_rows if r["kind"] == "Postgres"]) >= 39
+def test_real_repo_discovers_all_cl01tl_postgres_targets(project_root: Path, real_rows: list[dict]):
+    helm_dir = project_root / "clusters" / "cl01tl" / "helm"
+    expected: set[tuple[str, str]] = set()
+    for chart_yaml in sorted(helm_dir.glob("*/Chart.yaml")):
+        app = chart_yaml.parent.name
+        vals_path = chart_yaml.parent / "values.yaml"
+        if app == "gitea" or not vals_path.exists():
+            continue
+        vals_text = vals_path.read_text(encoding="utf-8")
+        if "# backup-rebalancer: unmanaged" in vals_text:
+            continue
+        chart = yaml.safe_load(chart_yaml.read_text(encoding="utf-8")) or {}
+        vals = yaml.safe_load(vals_text) or {}
+        for dep in chart.get("dependencies") or []:
+            if not (isinstance(dep, dict) and dep.get("name") == "postgres-cluster"):
+                continue
+            key = str(dep.get("alias") or dep.get("name"))
+            backup = (vals.get(key) or {}).get("backup") or {}
+            sched = backup.get("scheduledBackup") or backup.get("scheduledBackups") or {}
+            if isinstance(sched, dict) and "schedule" in sched:
+                expected.add((app, key))
+
+    discovered = {(r["app"], r["target"]) for r in real_rows if r["kind"] == "Postgres"}
+    assert expected, "expected at least one managed postgres-cluster target in cl01tl"
+    assert discovered == expected
 
 
 def test_real_repo_schedules_are_valid_cron(real_rows: list[dict]):
