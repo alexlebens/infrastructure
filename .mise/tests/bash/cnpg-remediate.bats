@@ -20,6 +20,8 @@ setup() {
   export COOLDOWN_SECONDS="3600"
   export MAX_CLUSTERS="2"
   export DRY_RUN="false"
+  export MIN_STANDBY_AGE_SECONDS="600"
+  export MIN_DIVERGENCE_HITS="3"
 
   cat <<'EOF' > "${MOCK_BIN}/curl"
 #!/usr/bin/env bash
@@ -70,6 +72,14 @@ case "$1" in
     ;;
   create)
     echo "create $(tr '\n' ' ')" >> "${KUBECTL_LOG}"
+    exit 0
+    ;;
+  logs)
+    shift
+    POD_NAME="$1"
+    if [ -f "${MOCK_STATE}/logs-${POD_NAME}.txt" ]; then
+      cat "${MOCK_STATE}/logs-${POD_NAME}.txt"
+    fi
     exit 0
     ;;
 esac
@@ -298,4 +308,127 @@ EOF
   run cat "${CURL_LOG}"
   assert_output --partial "X-Title: CNPG Primary Unhealthy: app/db-cluster"
   assert_output --partial "X-Priority: 5"
+}
+
+@test "remediate: deletes Running+Ready standby older than MIN_STANDBY_AGE_SECONDS with >= MIN_DIVERGENCE_HITS WAL divergence errors" {
+  write_healthy_primary_pod "db-cluster-1"
+  local old_start
+  old_start=$(date -u -v-900S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '900 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+
+  cat <<'EOF' > "${MOCK_STATE}/clusters.json"
+{
+  "items": [{
+    "metadata": {"name": "db-cluster", "namespace": "app", "annotations": {}},
+    "status": {"phase": "Cluster in healthy state", "currentPrimary": "db-cluster-1"}
+  }]
+}
+EOF
+  cat <<EOF > "${MOCK_STATE}/pods.json"
+{
+  "items": [
+    {
+      "metadata": {"name": "db-cluster-1"},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "${old_start}"}}}]}
+    },
+    {
+      "metadata": {"name": "db-cluster-2"},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": true, "restartCount": 2, "state": {"running": {"startedAt": "${old_start}"}}}]}
+    }
+  ]
+}
+EOF
+  cat <<'EOF' > "${MOCK_STATE}/pvcs.json"
+{
+  "items": [
+    {"metadata": {"name": "db-cluster-1", "labels": {"cnpg.io/instanceName": "db-cluster-1"}}},
+    {"metadata": {"name": "db-cluster-2", "labels": {"cnpg.io/instanceName": "db-cluster-2"}}}
+  ]
+}
+EOF
+  cat <<'EOF' > "${MOCK_STATE}/logs-db-cluster-2.txt"
+FATAL: could not start WAL streaming: ERROR: requested starting point 0/35000000 on timeline 6 is not in this server's history
+LOG: new timeline 8 forked off current database system timeline 6 before current recovery point 0/35000000
+LOG: record with incorrect prev-link 2/BF8BF940 at 2/C0000028
+EOF
+
+  run bash "${REMEDIATE_SCRIPT}"
+  assert_success
+  assert_output --partial "[LOG CHECK] Standby 'db-cluster-2' has 3 WAL/timeline divergence errors"
+  assert_output --partial "[TARGET] Found failing standby: db-cluster-2 (Status: WALDiverged, Ready: 1/1, Restarts: 2)"
+  assert_output --partial "[REMEDIATED] Completed remediation for db-cluster-2"
+
+  run cat "${KUBECTL_LOG}"
+  assert_output --partial "delete pod db-cluster-2 -n app --wait=false"
+  assert_output --partial "delete pvc db-cluster-2 -n app --wait=false"
+  refute_output --partial "db-cluster-1"
+  assert_output --partial "reason: StandbyRemediated"
+
+  run cat "${CURL_LOG}"
+  assert_output --partial "X-Title: CNPG Standby Remediated: app/db-cluster"
+}
+
+@test "remediate: ignores Running standby with WAL divergence when age < MIN_STANDBY_AGE_SECONDS or hits < MIN_DIVERGENCE_HITS" {
+  write_healthy_primary_pod "db-cluster-1"
+  local recent_start old_start
+  recent_start=$(date -u -v-120S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '120 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+  old_start=$(date -u -v-900S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '900 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+
+  cat <<'EOF' > "${MOCK_STATE}/clusters.json"
+{
+  "items": [{
+    "metadata": {"name": "db-cluster", "namespace": "app", "annotations": {}},
+    "status": {"phase": "Cluster in healthy state", "currentPrimary": "db-cluster-1"}
+  }]
+}
+EOF
+  cat <<EOF > "${MOCK_STATE}/pods.json"
+{
+  "items": [
+    {
+      "metadata": {"name": "db-cluster-1"},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "${old_start}"}}}]}
+    },
+    {
+      "metadata": {"name": "db-cluster-2"},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": true, "restartCount": 2, "state": {"running": {"startedAt": "${recent_start}"}}}]}
+    },
+    {
+      "metadata": {"name": "db-cluster-3"},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": true, "restartCount": 2, "state": {"running": {"startedAt": "${old_start}"}}}]}
+    }
+  ]
+}
+EOF
+  cat <<'EOF' > "${MOCK_STATE}/logs-db-cluster-2.txt"
+FATAL: could not start WAL streaming: ERROR: requested starting point 0/35000000 on timeline 6 is not in this server's history
+FATAL: could not start WAL streaming: ERROR: requested starting point 0/35000000 on timeline 6 is not in this server's history
+FATAL: could not start WAL streaming: ERROR: requested starting point 0/35000000 on timeline 6 is not in this server's history
+EOF
+  cat <<'EOF' > "${MOCK_STATE}/logs-db-cluster-3.txt"
+LOG: contrecord is requested by 2/70000028
+LOG: contrecord is requested by 2/70000028
+EOF
+
+  run bash "${REMEDIATE_SCRIPT}"
+  assert_success
+  assert_output --partial "All standby instances appear healthy."
+  [ ! -s "${CURL_LOG}" ]
+  [ ! -s "${KUBECTL_LOG}" ]
+}
+
+@test "remediate: skips clusters blocked on plugin reconciliation errors" {
+  cat <<'EOF' > "${MOCK_STATE}/clusters.json"
+{
+  "items": [{
+    "metadata": {"name": "db-cluster", "namespace": "app", "annotations": {}},
+    "status": {"phase": "Cluster cannot proceed to reconciliation due to an error while interacting with plugins", "currentPrimary": "db-cluster-1"}
+  }]
+}
+EOF
+
+  run bash "${REMEDIATE_SCRIPT}"
+  assert_success
+  assert_output --partial "Cluster is in transitional phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins'"
+  [ ! -s "${CURL_LOG}" ]
+  [ ! -s "${KUBECTL_LOG}" ]
 }
