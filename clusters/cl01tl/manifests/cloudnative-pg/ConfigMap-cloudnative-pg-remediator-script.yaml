@@ -17,10 +17,13 @@ data:
     COOLDOWN_SECONDS="${COOLDOWN_SECONDS:-3600}"
     MAX_CLUSTERS="${MAX_CLUSTERS:-2}"
     DRY_RUN="${DRY_RUN:-false}"
+    MIN_STANDBY_AGE_SECONDS="${MIN_STANDBY_AGE_SECONDS:-600}"
+    MIN_DIVERGENCE_HITS="${MIN_DIVERGENCE_HITS:-3}"
+    WAL_DIVERGENCE_REGEX="requested starting point .* is not in this server's history|new timeline [0-9]+ forked off current database system timeline [0-9]+ before current recovery point|record with incorrect prev-link|contrecord is requested"
 
     echo "=========================================================="
     echo "Starting CloudNativePG Auto-Remediator at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "Configuration: MIN_RESTARTS=${MIN_RESTARTS}, COOLDOWN_SECONDS=${COOLDOWN_SECONDS}, MAX_CLUSTERS=${MAX_CLUSTERS}, DRY_RUN=${DRY_RUN}"
+    echo "Configuration: MIN_RESTARTS=${MIN_RESTARTS}, COOLDOWN_SECONDS=${COOLDOWN_SECONDS}, MAX_CLUSTERS=${MAX_CLUSTERS}, DRY_RUN=${DRY_RUN}, MIN_STANDBY_AGE_SECONDS=${MIN_STANDBY_AGE_SECONDS}, MIN_DIVERGENCE_HITS=${MIN_DIVERGENCE_HITS}"
     echo "=========================================================="
 
     parse_iso_to_epoch() {
@@ -28,7 +31,7 @@ data:
         if date --version &>/dev/null || date -d "@0" &>/dev/null; then
             date -d "$iso" +%s 2>/dev/null || echo 0
         else
-            date -j -f "%Y-%m-%dT%H:%M:%SZ" "$iso" "+%s" 2>/dev/null || echo 0
+            TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "$iso" "+%s" 2>/dev/null || echo 0
         fi
     }
 
@@ -46,7 +49,8 @@ data:
             "Primary instance is being restarted in-place"|\
             "Primary instance is being restarted without a switchover"|\
             "Promoting to primary cluster"|\
-            "Waiting for user action")
+            "Waiting for user action"|\
+            "Cluster cannot proceed to reconciliation due to an error while interacting with plugins")
                 return 0
                 ;;
             *)
@@ -282,6 +286,49 @@ data:
         ')
 
         FAILING_COUNT=$(echo "$STANDBYS" | jq 'length')
+        if [ "$FAILING_COUNT" -eq 0 ]; then
+            NOW_SEC=$(date "+%s")
+            CANDIDATES=$(echo "$PODS_JSON" | jq -c --arg p "$PRIMARY" '
+                [ .items[]
+                  | select(.metadata.name != $p and .metadata.deletionTimestamp == null and .status.phase == "Running")
+                  | . as $pod
+                  | ([$pod.status.containerStatuses[]? | select(.name == "postgres") | .state.running.startedAt][0] // $pod.status.startTime // "") as $started_at
+                  | ([$pod.status.containerStatuses[]?.restartCount // 0] | add // 0) as $restarts
+                  | ([$pod.status.containerStatuses[]? | select(.ready == true)] | length) as $ready_count
+                  | (($pod.status.containerStatuses // []) | length) as $total_count
+                  | {
+                      name: $pod.metadata.name,
+                      started_at: $started_at,
+                      ready: "\($ready_count)/\($total_count)",
+                      restarts: $restarts
+                    }
+                ] | .[]
+            ')
+            while IFS= read -r cand; do
+                [ -n "$cand" ] || continue
+                cand_name=$(echo "$cand" | jq -r '.name')
+                cand_started=$(echo "$cand" | jq -r '.started_at')
+                cand_ready=$(echo "$cand" | jq -r '.ready')
+                cand_restarts=$(echo "$cand" | jq -r '.restarts')
+
+                [ -n "$cand_started" ] || continue
+                START_SEC=$(parse_iso_to_epoch "$cand_started")
+                [ "$START_SEC" -gt 0 ] || continue
+                AGE_SEC=$((NOW_SEC - START_SEC))
+                [ "$AGE_SEC" -ge "$MIN_STANDBY_AGE_SECONDS" ] || continue
+
+                POD_LOGS=$(kubectl logs "$cand_name" -n "$NS" -c postgres --tail=100 2>/dev/null || true)
+                HITS=$(printf '%s\n' "$POD_LOGS" | grep -Ec "$WAL_DIVERGENCE_REGEX" || true)
+                if [ "${HITS:-0}" -ge "$MIN_DIVERGENCE_HITS" ]; then
+                    echo "  [LOG CHECK] Standby '${cand_name}' has ${HITS} WAL/timeline divergence errors (age: ${AGE_SEC}s)."
+                    STANDBYS=$(jq -cn --arg name "$cand_name" --arg ready "$cand_ready" --argjson restarts "$cand_restarts" \
+                        '[{name: $name, status: "WALDiverged", ready: $ready, restarts: $restarts}]')
+                    FAILING_COUNT=1
+                    break
+                fi
+            done <<< "$CANDIDATES"
+        fi
+
         if [ "$FAILING_COUNT" -eq 0 ]; then
             echo "  ✔ All standby instances appear healthy."
             if [ "$PERSISTENT_ALERT_SENT" = "true" ]; then
