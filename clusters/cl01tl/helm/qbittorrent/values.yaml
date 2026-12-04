@@ -270,7 +270,36 @@ qbittorrent:
             - /bin/sh
             - -ec
             - |
-              cp /tmp/config.yml /app/config/config.yml
+              if [ ! -f /app/config/config.yml ]; then
+                cp /tmp/config.yml /app/config/config.yml
+              fi
+              if [ ! -f /app/config/qbm_settings.yml ]; then
+                umask 077
+                cat <<EOF > /app/config/qbm_settings.yml
+              authentication:
+                mode: oidc
+                public_url: https://qbm.alexlebens.dev
+                https_only: true
+                trusted_proxies:
+                  - 10.244.0.0/16
+                oidc_metadata_url: https://auth.alexlebens.dev/.well-known/openid-configuration
+                oidc_client_id: ${OIDC_CLIENT_ID}
+                oidc_client_secret: ${OIDC_CLIENT_SECRET}
+                oidc_claim_first_login: true
+                allow_local_login: false
+              EOF
+              fi
+          env:
+            - name: OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: qbit-manage-oidc-secret
+                  key: clientId
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: qbit-manage-oidc-secret
+                  key: clientSecret
           resources:
             requests:
               cpu: 1m
@@ -279,10 +308,20 @@ qbittorrent:
         qbit-manage:
           image:
             repository: ghcr.io/stuffanthings/qbit_manage
-            tag: v4.15.0@sha256:f8db47d6533bac7c7f71d367545c5059d7228bcca188db1e059dbf4a693d8362
+            tag: v5.0.0@sha256:42eb8c7071f753192c7fbc55e398228fc803a25ca70f810d3fae0db3e8896c51
           env:
             - name: TZ
               value: America/Chicago
+            - name: QBT_WEB_SERVER
+              value: "true"
+            - name: QBT_HOST
+              value: 0.0.0.0
+            - name: QBT_PORT
+              value: "8181"
+            - name: QBT_PUBLIC_URL
+              value: https://qbm.alexlebens.dev
+            - name: QBT_TRUSTED_PROXIES
+              value: 10.244.0.0/16
             - name: QBT_SCHEDULE
               value: 0 * * * *
             - name: QBT_STARTUP_DELAY
@@ -305,6 +344,29 @@ qbittorrent:
             requests:
               cpu: 5m
               memory: 290Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /api/health
+                  port: 8181
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /api/health
+                  port: 8181
+            startup:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /api/health
+                  port: 8181
+                failureThreshold: 30
         apprise-api:
           image:
             repository: ghcr.io/caronc/apprise
@@ -418,7 +480,7 @@ qbittorrent:
       forceRename: qbittorrent-qbit-manage
       controller: qbit-manage
       ports:
-        apprise:
+        http:
           port: 80
           targetPort: 8181
     qui:
@@ -490,6 +552,30 @@ qbittorrent:
             - path:
                 type: PathPrefix
                 value: /
+    qbit-manage:
+      kind: HTTPRoute
+      annotations:
+        gethomepage.dev/enabled: "true"
+        gethomepage.dev/name: "Torrent Manager"
+        gethomepage.dev/description: "qBit Manage"
+        gethomepage.dev/group: "Content"
+        gethomepage.dev/icon: "sh-qbit-manage.webp"
+        gethomepage.dev/siteMonitor: "http://qbittorrent-qbit-manage.qbittorrent:80/api/health"
+        gethomepage.dev/weight: "75"
+        gethomepage.dev/pod-selector: ""
+      parentRefs:
+        - name: traefik-gateway
+          namespace: traefik
+      hostnames:
+        - qbm.alexlebens.dev
+      rules:
+        - backendRefs:
+            - name: qbittorrent-qbit-manage
+              port: 80
+          matches:
+            - path:
+                type: PathPrefix
+                value: /
   persistence:
     qbit-manage-config:
       enabled: true
@@ -527,6 +613,17 @@ qbittorrent:
         qui:
           qui:
             - path: /config
+    qbit-manage-config-data:
+      forceRename: qbittorrent-qbit-manage-config-data
+      storageClass: ceph-block
+      accessMode: ReadWriteOnce
+      size: 1Gi
+      advancedMounts:
+        qbit-manage:
+          init-copy-config:
+            - path: /app/config
+          qbit-manage:
+            - path: /app/config
     storage:
       type: persistentVolumeClaim
       existingClaim: qbittorrent-nfs-storage
@@ -547,14 +644,6 @@ qbittorrent:
         qbit-manage:
           qbit-manage:
             - path: /mnt/data
-    qbit-manage-config-data:
-      type: emptyDir
-      advancedMounts:
-        qbit-manage:
-          init-copy-config:
-            - path: /app/config
-          qbit-manage:
-            - path: /app/config
 
 pocket-id-qbittorrent:
   mode: oauth
@@ -580,6 +669,23 @@ pocket-id-qui:
         namespace: pocket-id-operator
   externalSecret:
     secretName: qui-oidc-secret
+
+pocket-id-qbit-manage:
+  mode: oidc
+  name: qbit-manage
+  client:
+    displayName: "qBit Manage"
+    description: "Automated torrent management for qBittorrent."
+    launchUrl: https://qbm.alexlebens.dev
+    callbackUrls:
+      - https://qbm.alexlebens.dev/auth/oidc/callback
+    allowedUserGroups:
+      - name: admin
+        namespace: pocket-id-operator
+  externalSecret:
+    secretName: qbit-manage-oidc-secret
+  seedJob:
+    enabled: true
 
 volsync-target-config:
   pvcTarget: qbittorrent-config-data
@@ -621,6 +727,18 @@ volsync-target-qui-config:
   d:
     enabled: true
     schedule: 55 9 * * 6
+
+volsync-target-qbit-manage-config:
+  pvcTarget: qbittorrent-qbit-manage-config-data
+  a:
+    enabled: true
+    schedule: 35 12 * * *
+  c:
+    enabled: true
+    schedule: 10 11 * * 5
+  d:
+    enabled: true
+    schedule: 10 10 * * 5
 
 common-helpers:
   probe:
