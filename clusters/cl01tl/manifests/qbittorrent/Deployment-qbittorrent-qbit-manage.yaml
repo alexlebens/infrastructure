@@ -46,7 +46,36 @@ spec:
             - /bin/sh
             - -ec
             - |
-              cp /tmp/config.yml /app/config/config.yml
+              if [ ! -f /app/config/config.yml ]; then
+                cp /tmp/config.yml /app/config/config.yml
+              fi
+              if [ ! -f /app/config/qbm_settings.yml ]; then
+                umask 077
+                cat <<EOF > /app/config/qbm_settings.yml
+              authentication:
+                mode: oidc
+                public_url: https://qbm.alexlebens.dev
+                https_only: true
+                trusted_proxies:
+                  - 10.244.0.0/16
+                oidc_metadata_url: https://auth.alexlebens.dev/.well-known/openid-configuration
+                oidc_client_id: ${OIDC_CLIENT_ID}
+                oidc_client_secret: ${OIDC_CLIENT_SECRET}
+                oidc_claim_first_login: true
+                allow_local_login: false
+              EOF
+              fi
+          env:
+            - name: OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  key: clientId
+                  name: qbit-manage-oidc-secret
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  key: clientSecret
+                  name: qbit-manage-oidc-secret
           image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
           name: init-copy-config
           resources:
@@ -88,6 +117,16 @@ spec:
         - env:
             - name: TZ
               value: America/Chicago
+            - name: QBT_WEB_SERVER
+              value: "true"
+            - name: QBT_HOST
+              value: 0.0.0.0
+            - name: QBT_PORT
+              value: "8181"
+            - name: QBT_PUBLIC_URL
+              value: https://qbm.alexlebens.dev
+            - name: QBT_TRUSTED_PROXIES
+              value: 10.244.0.0/16
             - name: QBT_SCHEDULE
               value: 0 * * * *
             - name: QBT_STARTUP_DELAY
@@ -106,12 +145,25 @@ spec:
                 secretKeyRef:
                   key: ntfy-url
                   name: qbit-manage-config
-          image: ghcr.io/stuffanthings/qbit_manage:v4.15.0@sha256:f8db47d6533bac7c7f71d367545c5059d7228bcca188db1e059dbf4a693d8362
+          image: ghcr.io/stuffanthings/qbit_manage:v5.0.0@sha256:42eb8c7071f753192c7fbc55e398228fc803a25ca70f810d3fae0db3e8896c51
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8181
           name: qbit-manage
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8181
           resources:
             requests:
               cpu: 5m
               memory: 290Mi
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /api/health
+              port: 8181
           volumeMounts:
             - mountPath: /qbittorrent/qBittorrent
               name: config-data
@@ -131,8 +183,9 @@ spec:
         - configMap:
             name: qbit-manage-config
           name: qbit-manage-config
-        - emptyDir: {}
-          name: qbit-manage-config-data
+        - name: qbit-manage-config-data
+          persistentVolumeClaim:
+            claimName: qbittorrent-qbit-manage-config-data
         - name: storage
           persistentVolumeClaim:
             claimName: qbittorrent-nfs-storage
