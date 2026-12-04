@@ -6,7 +6,7 @@
 # =========================================================================
 
 # renovate: datasource=docker depName=jdxcode/mise versioning=docker
-FROM harbor.alexlebens.dev/proxy-hub.docker/jdxcode/mise:2026.11.14@sha256:7178a0bc7eb30d5090f81237fc0a7830f57e52126b9d8df656e24547437a1e53 AS mise-source
+FROM harbor.alexlebens.dev/proxy-hub.docker/jdxcode/mise:2026.11.16@sha256:73f5e8ef98aa76ca8442309cbb301100372d9f187c3643a737138ca8601dfacf AS mise-source
 
 # =========================================================================
 # Gitea Runner Image
