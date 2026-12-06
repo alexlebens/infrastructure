@@ -113,11 +113,11 @@ check_etcd_and_cluster_health() {
     readyz_output=$(kubectl get --raw='/readyz?verbose' 2>&1) || readyz_rc=$?
 
     if [ "$readyz_rc" -eq 0 ] && [ -n "$readyz_output" ]; then
-        if echo "$readyz_output" | grep -q "[-]etcd"; then
+        if grep -q "[-]etcd" <<<"$readyz_output"; then
             echo "  [ABORT] etcd health check failed in /readyz. Aborting remediation." >&2
             return 1
         fi
-        if ! echo "$readyz_output" | grep -qE "\[\+\]etcd(-readiness)? ok"; then
+        if ! grep -qE "\[\+\]etcd(-readiness)? ok" <<<"$readyz_output"; then
             echo "  [ABORT] etcd readiness was not confirmed in /readyz. Aborting remediation." >&2
             return 1
         fi
