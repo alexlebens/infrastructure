@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+#MISE description="Authenticate to OpenBao via K8s SA token and issue an ephemeral signed SSH user cert"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: SSH_USER=<user> mise run gitea:ssh-cert"
+  echo "Authenticates to OpenBao via Kubernetes SA token, generates an ephemeral"
+  echo "ecdsa-sha2-nistp521 keypair, signs it via OpenBao ssh-client-signer, and"
+  echo "configures ~/.ssh/config for subsequent SSH commands in the job."
+  exit 0
+fi
+
+OPENBAO_ADDR="${OPENBAO_ADDR:-https://bao.alexlebens.dev}"
+OPENBAO_ROLE="${OPENBAO_ROLE:-gitea-runner}"
+SSH_SIGNER_ROLE="${SSH_SIGNER_ROLE:-gitea-runner}"
+SSH_USER="${SSH_USER:-}"
+TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+if [ -z "${SSH_USER}" ]; then
+  echo "Error: SSH_USER is required." >&2
+  exit 1
+fi
+
+if [ ! -f "${TOKEN_FILE}" ]; then
+  echo "Error: Projected ServiceAccount token not found at ${TOKEN_FILE}." >&2
+  echo "Ensure the runner pod mounts the projected serviceaccount token with audience 'openbao'." >&2
+  exit 1
+fi
+
+OPENBAO_TOKEN=""
+cleanup() {
+  if [ -n "${OPENBAO_TOKEN}" ]; then
+    curl -sk -X POST -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+      "${OPENBAO_ADDR}/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+echo ">> Authenticating to OpenBao (${OPENBAO_ADDR})..."
+K8S_JWT=$(cat "${TOKEN_FILE}")
+LOGIN_RESP=$(curl -sk --connect-timeout 2 --max-time 5 -X POST \
+  -H "Content-Type: application/json" \
+  -d "$(jq -n --arg role "${OPENBAO_ROLE}" --arg jwt "${K8S_JWT}" '{role: $role, jwt: $jwt}')" \
+  "${OPENBAO_ADDR}/v1/auth/kubernetes/login" 2>/dev/null || true)
+
+OPENBAO_TOKEN=$(echo "${LOGIN_RESP}" | jq -r '.auth.client_token // empty' 2>/dev/null || true)
+if [ -z "${OPENBAO_TOKEN}" ]; then
+  echo "Error: OpenBao authentication failed for role '${OPENBAO_ROLE}'." >&2
+  echo "Response from OpenBao: ${LOGIN_RESP}" >&2
+  exit 1
+fi
+echo "::add-mask::${OPENBAO_TOKEN}"
+
+mkdir -p "${HOME}/.ssh"
+chmod 700 "${HOME}/.ssh"
+
+KEY_PATH="${HOME}/.ssh/ci_ephemeral"
+rm -f "${KEY_PATH}" "${KEY_PATH}.pub" "${KEY_PATH}-cert.pub"
+
+echo ">> Generating ephemeral ecdsa-sha2-nistp521 keypair..."
+ssh-keygen -q -t ecdsa -b 521 -N "" -C "gitea-runner-ephemeral" -f "${KEY_PATH}"
+
+echo ">> Signing ephemeral SSH certificate via ssh-client-signer/sign/${SSH_SIGNER_ROLE}..."
+SIGN_PAYLOAD=$(jq -n --arg pk "$(cat "${KEY_PATH}.pub")" --arg user "${SSH_USER}" '{public_key: $pk, valid_principals: $user}')
+SIGN_RESP=$(curl -sk --connect-timeout 2 --max-time 5 -X POST \
+  -H "Content-Type: application/json" \
+  -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+  -d "${SIGN_PAYLOAD}" \
+  "${OPENBAO_ADDR}/v1/ssh-client-signer/sign/${SSH_SIGNER_ROLE}" 2>/dev/null || true)
+
+SIGNED_KEY=$(echo "${SIGN_RESP}" | jq -r '.data.signed_key // empty' 2>/dev/null || true)
+if [ -z "${SIGNED_KEY}" ]; then
+  echo "Error: OpenBao SSH signing failed for role '${SSH_SIGNER_ROLE}'." >&2
+  echo "Response from OpenBao: ${SIGN_RESP}" >&2
+  exit 1
+fi
+
+printf '%s\n' "${SIGNED_KEY}" > "${KEY_PATH}-cert.pub"
+chmod 600 "${KEY_PATH}" "${KEY_PATH}-cert.pub"
+
+cat > "${HOME}/.ssh/config" <<'EOF'
+Host *
+    IdentityFile ~/.ssh/ci_ephemeral
+    CertificateFile ~/.ssh/ci_ephemeral-cert.pub
+    IdentitiesOnly yes
+EOF
+chmod 600 "${HOME}/.ssh/config"
+
+echo ">> Issued ephemeral SSH certificate:"
+ssh-keygen -Lf "${KEY_PATH}-cert.pub" | grep -E "Type:|Principals:|Valid:"
