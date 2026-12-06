@@ -16,6 +16,10 @@ argocd:
         operator: "Exists"
         effect: "NoExecute"
         tolerationSeconds: 30
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
   configs:
     cm:
       admin.enabled: true
@@ -125,6 +129,8 @@ argocd:
         g, pipedash, role:ci-diff
         g, pipedash, role:readonly
   controller:
+    podLabels:
+      homelab.alexlebens.dev/ha-pre-evict: "true"
     resources:
       requests:
         cpu: 100m
@@ -167,7 +173,9 @@ argocd:
                 state of this cloud has drifted away from the state inside Git.
   dex:
     replicas: 2
-    podAntiAffinity: "soft"
+    pdb:
+      enabled: true
+      minAvailable: 1
     metrics:
       enabled: true
       serviceMonitor:
@@ -192,13 +200,15 @@ argocd:
   redis:
     enabled: false
   externalRedis:
-    host: argocd-valkey.argocd
+    host: argocd-valkey-haproxy.argocd
     port: 6379
   redisSecretInit:
     enabled: false
   server:
     replicas: 2
-    podAntiAffinity: "soft"
+    pdb:
+      enabled: true
+      minAvailable: 1
     resources:
       requests:
         cpu: 20m
@@ -231,7 +241,9 @@ argocd:
         - argocd.alexlebens.dev
   repoServer:
     replicas: 2
-    podAntiAffinity: "soft"
+    pdb:
+      enabled: true
+      minAvailable: 1
     resources:
       requests:
         cpu: 10m
@@ -248,7 +260,9 @@ argocd:
         enabled: true
   applicationSet:
     replicas: 2
-    podAntiAffinity: "soft"
+    pdb:
+      enabled: true
+      minAvailable: 1
     resources:
       requests:
         cpu: 10m
@@ -542,6 +556,62 @@ valkey:
       requests:
         cpu: 10m
         memory: 100Mi
+    replica:
+      enabled: true
+      replicas: 3
+    sentinel:
+      enabled: true
+      replicas: 3
+      quorum: 2
+      existingSecret: argocd-valkey-sentinel
+      passwordKey: sentinel
+      preStopFailover: true
+      resources:
+        requests:
+          cpu: 10m
+          memory: 20Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: valkey-sentinel
+              app.kubernetes.io/instance: argocd
+              app.kubernetes.io/component: sentinel
+      podDisruptionBudget:
+        enabled: true
+        maxUnavailable: 1
+    haproxy:
+      enabled: true
+      replicas: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 20Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: valkey-haproxy
+              app.kubernetes.io/instance: argocd
+              app.kubernetes.io/component: haproxy
+      podDisruptionBudget:
+        enabled: true
+        maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: valkey
+            app.kubernetes.io/instance: argocd
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
 
 common-helpers:
   probe:
