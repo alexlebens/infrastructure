@@ -49,7 +49,7 @@ harbor:
     ipv6:
       enabled: false
   updateStrategy:
-    type: Recreate
+    type: RollingUpdate
   existingSecretSecretKey: harbor-secret
   enableMigrateHelmHook: true
   metrics:
@@ -65,6 +65,10 @@ harbor:
     replicas: 2
     podDisruptionBudget:
       enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
     resources:
       requests:
         cpu: 5m
@@ -76,6 +80,10 @@ harbor:
     replicas: 2
     podDisruptionBudget:
       enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
     resources:
       requests:
         cpu: 10m
@@ -94,6 +102,10 @@ harbor:
     replicas: 2
     podDisruptionBudget:
       enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
     resources:
       requests:
         cpu: 5m
@@ -121,6 +133,10 @@ harbor:
     replicas: 2
     podDisruptionBudget:
       enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
     existingSecret: harbor-secret
     relativeurls: true
     credentials:
@@ -145,7 +161,7 @@ harbor:
   redis:
     type: external
     external:
-      addr: harbor-valkey.harbor:6379
+      addr: harbor-valkey-haproxy.harbor:6379
   exporter:
     image:
       repository: ghcr.io/goharbor/harbor-exporter
@@ -153,6 +169,10 @@ harbor:
     replicas: 2
     podDisruptionBudget:
       enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
     resources:
       requests:
         cpu: 5m
@@ -176,10 +196,67 @@ valkey:
       requests:
         cpu: 15m
         memory: 70Mi
+    replica:
+      enabled: true
+      replicas: 3
+    sentinel:
+      enabled: true
+      replicas: 3
+      quorum: 2
+      existingSecret: harbor-valkey-sentinel
+      passwordKey: sentinel
+      preStopFailover: true
+      resources:
+        requests:
+          cpu: 10m
+          memory: 20Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: valkey-sentinel
+              app.kubernetes.io/instance: harbor
+              app.kubernetes.io/component: sentinel
+      podDisruptionBudget:
+        enabled: true
+        maxUnavailable: 1
+    haproxy:
+      enabled: true
+      replicas: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 20Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: valkey-haproxy
+              app.kubernetes.io/instance: harbor
+              app.kubernetes.io/component: haproxy
+      podDisruptionBudget:
+        enabled: true
+        maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: valkey
+            app.kubernetes.io/instance: harbor
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
 
 postgres-cluster:
   mode: recovery
   cluster:
+    switchoverDelay: 30
     resources:
       requests:
         cpu: 30m
