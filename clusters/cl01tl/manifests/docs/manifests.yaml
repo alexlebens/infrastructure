@@ -1,0 +1,444 @@
+---
+# Source: docs/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: docs-cloudflared
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: docs
+---
+# Source: docs/charts/docs/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: docs
+    helm.sh/chart: docs-5.3.0
+  namespace: docs
+---
+# Source: docs/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: docs-cloudflared
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/service: docs-cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: docs
+spec:
+  type: ClusterIP
+  ports:
+    - port: 20241
+      targetPort: 20241
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/name: cloudflared
+---
+# Source: docs/charts/docs/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: docs
+    app.kubernetes.io/service: docs
+    helm.sh/chart: docs-5.3.0
+  namespace: docs
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/name: docs
+---
+# Source: docs/charts/cloudflared/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docs-cloudflared
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: docs
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: docs
+      app.kubernetes.io/name: cloudflared
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: docs
+        app.kubernetes.io/name: cloudflared
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: docs-cloudflared
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cloudflared
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - tunnel
+          - --protocol
+          - auto
+          - --no-autoupdate
+          - --metrics
+          - 0.0.0.0:20241
+          - run
+          - --token
+          - $(CF_MANAGED_TUNNEL_TOKEN)
+          env:
+          - name: CF_MANAGED_TUNNEL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: cf-tunnel-token
+                name: docs-cloudflared-secret
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+---
+# Source: docs/charts/docs/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: docs
+    helm.sh/chart: docs-5.3.0
+  namespace: docs
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: docs
+      app.kubernetes.io/name: docs
+  template:
+    metadata:
+      annotations: 
+        enable.version-checker.io/main: "false"
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: docs
+        app.kubernetes.io/name: docs
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: docs
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - image: harbor.alexlebens.dev/images/docs:1.85.0@sha256:a55f1936527e3cdf7e2b1d64577dd15d6f15194cc681644ae4fcb2b9124451fe
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          resources:
+            requests:
+              cpu: 5m
+              memory: 220Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /
+              port: 8000
+            periodSeconds: 5
+---
+# Source: docs/charts/cloudflared/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: docs-cloudflared-secret
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: docs-cloudflared-secret
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: docs
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: cf-tunnel-token
+      remoteRef:
+        key: /cloudflare/tunnels/docs
+        property: token
+---
+# Source: docs/charts/docs/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: HTTPRoute
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: docs
+    helm.sh/chart: docs-5.3.0
+  annotations:
+    gethomepage.dev/description: Homelab Docs
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Knowledge
+    gethomepage.dev/icon: https://web-assets.alexlebens.dev/logo/logo-blue.webp
+    gethomepage.dev/name: Documentation
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: https://docs.alexlebens.dev
+    gethomepage.dev/weight: "50"
+  namespace: docs
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "docs.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: docs
+          namespace: docs
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+# Source: docs/charts/cloudflared/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: cloudflared
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: docs
+spec:
+  prober:
+    url: blackbox-cloudflare.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://docs.alexlebens.dev
+---
+# Source: docs/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-docs-http-2xx
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-docs-http-2xx
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/part-of: docs
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://docs.docs:80
+---
+# Source: docs/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-docs-http-2xx
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-docs-http-2xx
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/part-of: docs
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://docs.alexlebens.dev
+---
+# Source: docs/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-docs-http-2xx
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-docs-http-2xx
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/part-of: docs
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://docs.alexlebens.dev
+---
+# Source: docs/charts/cloudflared/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: docs
+spec:
+  groups:
+    - name: cloudflared.rules
+      rules:
+        - alert: CloudflaredDown
+          annotations:
+            description: Cloudflared tunnel has lost connection to the edge.
+            summary: Cloudflared tunnel {{ "{{" }} $labels.tunnel_id }} is down
+          expr: cloudflared_tunnel_active == 0
+          for: 1m
+          labels:
+            severity: critical
+---
+# Source: docs/charts/cloudflared/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: docs-cloudflared
+  labels:
+    app.kubernetes.io/instance: docs
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: docs
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - docs
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: docs
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - interval: 30s
+      path: /metrics
+      port: metrics
+      scrapeTimeout: 10s
