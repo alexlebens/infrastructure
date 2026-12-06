@@ -66,6 +66,26 @@ fi
 
 RENDER_DIR=$(echo "${RENDER_DIR}" | xargs)
 
+KARGO_VALUES="clusters/${CLUSTER}/helm/kargo/values.yaml"
+if [ -n "${RENDER_DIR}" ] && [ -f "${KARGO_VALUES}" ] && command -v yq >/dev/null 2>&1; then
+  KARGO_APPS=$(yq -r '(.gitops.apps // [])[].name' "${KARGO_VALUES}" 2>/dev/null || true)
+  if [ -n "${KARGO_APPS}" ]; then
+    FILTERED_DIR=()
+    SKIPPED_KARGO=()
+    for D in ${RENDER_DIR}; do
+      if grep -qxF "${D}" <<< "${KARGO_APPS}"; then
+        SKIPPED_KARGO+=("${D}")
+      else
+        FILTERED_DIR+=("${D}")
+      fi
+    done
+    if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
+      echo ">> Skipping Kargo-managed chart(s): ${SKIPPED_KARGO[*]}"
+    fi
+    RENDER_DIR="${FILTERED_DIR[*]:-}"
+  fi
+fi
+
 if [ -n "${RENDER_DIR}" ]; then
   echo ""
   echo ">> Directories to Render:"
