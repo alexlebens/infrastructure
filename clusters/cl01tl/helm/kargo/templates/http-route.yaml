@@ -1,0 +1,52 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    {{- include "custom.labels" . | nindent 4 }}
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: "Continuous Promotion"
+    gethomepage.dev/description: "Kargo"
+    gethomepage.dev/group: "Automation"
+    gethomepage.dev/icon: "mdi-ferry"
+    gethomepage.dev/siteMonitor: "http://kargo-api.{{ .Release.Namespace }}:80/healthz"
+    gethomepage.dev/weight: "200"
+    gethomepage.dev/pod-selector: ""
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - {{ .Release.Name }}{{ include "custom.domain" . }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /webhooks
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: kargo-external-webhooks-server
+          port: 80
+          weight: 1
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: kargo-api
+          port: 80
+          weight: 1
