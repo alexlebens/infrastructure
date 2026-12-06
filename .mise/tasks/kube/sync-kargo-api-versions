@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#MISE description="Sync live cluster Kubernetes version and API versions into Kargo values.yaml"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/log.sh
+source "${REPO_ROOT}/.mise/lib/log.sh"
+# shellcheck source=../../lib/k8s.sh
+source "${REPO_ROOT}/.mise/lib/k8s.sh"
+
+CLUSTER="${CLUSTER:-cl01tl}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cluster)
+      CLUSTER="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: mise run kube:sync-kargo-api-versions [--cluster <cluster>]"
+      echo "Syncs live cluster Kubernetes version and API versions into clusters/<cluster>/helm/kargo/values.yaml."
+      exit 0
+      ;;
+    *)
+      log_fatal "Unknown argument: $1"
+      ;;
+  esac
+done
+
+VALUES_FILE="${REPO_ROOT}/clusters/${CLUSTER}/helm/kargo/values.yaml"
+if [ ! -f "${VALUES_FILE}" ]; then
+  log_fatal "Kargo values file not found: ${VALUES_FILE}"
+fi
+
+log_step "Fetching Kubernetes version and API versions from ${CLUSTER}..."
+KUBE_VERSION="$(kubectl version -o json | jq -r '.serverVersion.gitVersion')"
+API_VERSIONS="$(k8s_get_api_versions)"
+
+if [ -z "${KUBE_VERSION}" ] || [ -z "${API_VERSIONS}" ]; then
+  log_fatal "Failed to retrieve kubeVersion or apiVersions from cluster."
+fi
+
+export KUBE_VERSION API_VERSIONS
+yq -i '
+  .gitops.kubeVersion = env(KUBE_VERSION) |
+  .gitops.apiVersions = (env(API_VERSIONS) | split(",") | map(select(. != "")) | sort | unique)
+' "${VALUES_FILE}"
+
+API_COUNT="$(yq '.gitops.apiVersions | length' "${VALUES_FILE}")"
+log_success "Synced ${VALUES_FILE}: kubeVersion=${KUBE_VERSION}, apiVersions=${API_COUNT} entries."
