@@ -68,7 +68,7 @@ else
 fi
 
 rm -rf "/ext/${EXTENSION_NAME:?}"/*
-cp -r "${src_dir}/." "/ext/${EXTENSION_NAME}/"
+cp -R "${src_dir}/." "/ext/${EXTENSION_NAME}/"
 
 # Extension-specific patches
 if [ "${EXTENSION_NAME}" = "xExtension-FeedDigest" ]; then
