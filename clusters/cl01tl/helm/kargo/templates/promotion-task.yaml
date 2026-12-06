@@ -1,0 +1,78 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: render-helm-chart
+  namespace: {{ .Values.gitops.project }}
+  labels:
+    app.kubernetes.io/name: render-helm-chart
+    {{- include "custom.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  vars:
+    - name: repoURL
+    - name: argocdRepoURL
+    - name: sourceBranch
+    - name: targetBranch
+    - name: chartName
+    - name: namespace
+    - name: argocdApp
+  steps:
+    - uses: git-clone
+      config:
+        repoURL: {{ `${{ vars.repoURL }}` | quote }}
+        checkout:
+          - commit: {{ `${{ commitFrom(vars.repoURL).ID }}` | quote }}
+            path: ./src
+          - branch: {{ `${{ vars.targetBranch }}` | quote }}
+            path: ./out
+    - uses: git-clear
+      config:
+        path: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}` | quote }}
+    - uses: helm-template
+      config:
+        path: {{ `./src/clusters/cl01tl/helm/${{ vars.chartName }}` | quote }}
+        releaseName: {{ `${{ vars.chartName }}` | quote }}
+        namespace: {{ `${{ vars.namespace }}` | quote }}
+        valuesFiles:
+          - {{ `./src/clusters/cl01tl/helm/${{ vars.chartName }}/values.yaml` | quote }}
+        includeCRDs: true
+        buildDependencies: true
+        kubeVersion: {{ .Values.gitops.kubeVersion | quote }}
+        apiVersions:
+          {{- range .Values.gitops.apiVersions }}
+          - {{ . | quote }}
+          {{- end }}
+        outPath: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}/manifests.yaml` | quote }}
+    - uses: git-commit
+      as: commit
+      config:
+        path: ./out
+        message: {{ `chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID }})` | quote }}
+    - uses: git-push
+      as: push
+      config:
+        path: ./out
+        generateTargetBranch: true
+    - uses: git-open-pr
+      as: open-pr
+      config:
+        repoURL: {{ `${{ vars.repoURL }}` | quote }}
+        provider: gitea
+        sourceBranch: {{ `${{ task.outputs.push.branch }}` | quote }}
+        targetBranch: {{ `${{ vars.targetBranch }}` | quote }}
+        title: {{ `chore(manifests): promote ${{ vars.chartName }}` | quote }}
+    - uses: git-wait-for-pr
+      as: wait-for-pr
+      config:
+        repoURL: {{ `${{ vars.repoURL }}` | quote }}
+        provider: gitea
+        prNumber: {{ `${{ task.outputs['open-pr'].pr.id }}` }}
+    - uses: argocd-update
+      config:
+        apps:
+          - name: {{ `${{ vars.argocdApp }}` | quote }}
+            namespace: argocd
+            sources:
+              - repoURL: {{ `${{ vars.argocdRepoURL }}` | quote }}
+                desiredRevision: {{ `${{ task.outputs['wait-for-pr'].commit }}` | quote }}
