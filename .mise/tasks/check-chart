@@ -25,7 +25,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run check-chart <chart-name-or-path> [--step <repos|build|lint|render|trivy|kubeconform|dashboards|all>] [--cluster <cluster>]"
+      echo "Usage: mise run check-chart <chart-name-or-path> [--step <repos|build|lint|render|trivy|kubeconform|kubectl|dashboards|all>] [--cluster <cluster>]"
       exit 0
       ;;
     *)
@@ -42,7 +42,7 @@ done
 CHART="${CHART:-${CHART_ENV}}"
 
 if [ -z "${CHART}" ]; then
-  log_fatal "Usage: mise run check-chart <chart-name-or-path> [--step <repos|build|lint|render|trivy|kubeconform|dashboards|all>]"
+  log_fatal "Usage: mise run check-chart <chart-name-or-path> [--step <repos|build|lint|render|trivy|kubeconform|kubectl|dashboards|all>]"
 fi
 
 # Normalize chart name from path if provided (e.g. clusters/cl01tl/helm/actual -> actual)
@@ -99,6 +99,21 @@ step_kubeconform() {
   "${REPO_ROOT}/.mise/tasks/check/kubeconform" "${KUBECONFORM_ARGS[@]}"
 }
 
+step_kubectl() {
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    log_info "Skipping server-side kubectl dry-run in CI."
+    return 0
+  fi
+
+  if ! kubectl --request-timeout=5s version --output=json > /dev/null 2>&1; then
+    log_warn "Kubernetes API server unreachable; skipping local kubectl dry-run."
+    return 0
+  fi
+
+  log_step "Running local server-side kubectl dry-run for ${CHART_NAME} ..."
+  "${REPO_ROOT}/.mise/tasks/check/kubectl" --cluster "${CLUSTER}" --chart "${CHART_NAME}"
+}
+
 step_dashboards() {
   log_step "Linting Grafana dashboards for ${CHART_NAME} ..."
   "${REPO_ROOT}/.mise/tasks/check/dashboards" --main-dir "${REPO_ROOT}" --cluster "${CLUSTER}" --chart "${CHART_NAME}"
@@ -123,6 +138,9 @@ case "${STEP}" in
   kubeconform)
     step_kubeconform
     ;;
+  kubectl)
+    step_kubectl
+    ;;
   dashboards)
     step_dashboards
     ;;
@@ -133,10 +151,11 @@ case "${STEP}" in
     step_render
     step_trivy
     step_kubeconform
+    step_kubectl
     step_dashboards
     log_success "Chart '${CHART_NAME}' passed all test-chart checks!"
     ;;
   *)
-    log_fatal "Unknown step '${STEP}'. Valid steps: repos, build, lint, render, trivy, kubeconform, dashboards, all."
+    log_fatal "Unknown step '${STEP}'. Valid steps: repos, build, lint, render, trivy, kubeconform, kubectl, dashboards, all."
     ;;
 esac
