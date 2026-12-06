@@ -1,0 +1,43 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    {{- include "custom.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: kargo.rules
+      rules:
+        - alert: KargoPromotionStepFailed
+          annotations:
+            summary: "[Kargo] Promotion step {{ `{{ $labels.stepKind }}` }} {{ `{{ $labels.terminalStatus }}` }} in {{ `{{ $labels.project }}` }}"
+            description: >-
+              A Kargo promotion step ({{ `{{ $labels.stepKind }}` }}) ended with status {{ `{{ $labels.terminalStatus }}` }}
+              in project {{ `{{ $labels.project }}` }}. Check https://kargo.alexlebens.dev/project/{{ `{{ $labels.project }}` }} for manual action.
+          expr: |
+            increase(kargo_promotion_step_duration_seconds_count{terminalStatus=~"Failed|Errored"}[15m]) > 0
+          for: 0m
+          labels:
+            severity: warning
+        - alert: KargoStageNotReady
+          annotations:
+            summary: "[Kargo] {{ `{{ $value }}` }} Stage(s) not ready in {{ `{{ $labels.project }}` }} ({{ `{{ $labels.reason }}` }})"
+            description: >-
+              {{ `{{ $value }}` }} Kargo Stage(s) in project {{ `{{ $labels.project }}` }} have been in state
+              {{ `{{ $labels.reason }}` }} for over 15 minutes. Check https://kargo.alexlebens.dev/project/{{ `{{ $labels.project }}` }}.
+          expr: |
+            sum by (project, reason) (kargo_stages_by_ready_reason{reason!~"Verified|Promoting|Steady"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+        - alert: KargoControllerDown
+          annotations:
+            summary: "[Kargo] Kargo controller metrics target is down"
+            description: "Kargo controller has disappeared from Prometheus scraping for over 10 minutes."
+          expr: |
+            absent(up{service="kargo-controller-metrics"} == 1)
+          for: 10m
+          labels:
+            severity: critical
