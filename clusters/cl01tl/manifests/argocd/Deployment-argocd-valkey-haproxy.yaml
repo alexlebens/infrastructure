@@ -1,0 +1,94 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argocd-valkey-haproxy
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey-haproxy
+    app.kubernetes.io/instance: argocd
+    app.kubernetes.io/component: haproxy
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+  namespace: argocd
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey-haproxy
+      app.kubernetes.io/instance: argocd
+      app.kubernetes.io/component: haproxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey-haproxy
+        app.kubernetes.io/instance: argocd
+        app.kubernetes.io/component: haproxy
+      annotations:
+        checksum/config: "99cef288667ea8e0bd45755f6287d7ed"
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: argocd-valkey
+      securityContext:
+        fsGroup: 99
+        runAsGroup: 99
+        runAsUser: 99
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: haproxy
+          image: docker.io/haproxy:3.2-alpine
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          env:
+            - name: SENTINEL_CHECK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: argocd-valkey-sentinel
+                  key: sentinel
+          ports:
+            - name: valkey-write
+              containerPort: 6379
+              protocol: TCP
+            - name: health
+              containerPort: 8404
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+          volumeMounts:
+            - name: haproxy-config
+              mountPath: /usr/local/etc/haproxy
+              readOnly: true
+      volumes:
+        - name: haproxy-config
+          configMap:
+            name: argocd-valkey-haproxy
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: haproxy
+              app.kubernetes.io/instance: argocd
+              app.kubernetes.io/name: valkey-haproxy
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
