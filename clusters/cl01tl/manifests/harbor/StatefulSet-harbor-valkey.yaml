@@ -13,8 +13,9 @@ metadata:
   namespace: harbor
 spec:
   serviceName: harbor-valkey-headless
-  replicas: 2
+  replicas: 3
   podManagementPolicy: OrderedReady
+  minReadySeconds: 15
   selector:
     matchLabels:
       app.kubernetes.io/name: valkey
@@ -38,7 +39,7 @@ spec:
         app.kubernetes.io/instance: harbor
         app.kubernetes.io/component: valkey
       annotations:
-        checksum/initconfig: "da0208106c4b120458cec93ada19ed91"
+        checksum/initconfig: "1068cd4fef4dc07aefdc06d4d9339d65"
     spec:
       terminationGracePeriodSeconds: 30
       automountServiceAccountToken: false
@@ -78,6 +79,9 @@ spec:
               mountPath: /valkey-conf
             - name: scripts
               mountPath: /scripts
+            - name: sentinel-auth
+              mountPath: /sentinel-auth
+              readOnly: true
           resources:
             requests:
               cpu: 10m
@@ -86,7 +90,7 @@ spec:
         - name: valkey
           image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
           imagePullPolicy: IfNotPresent
-          command: ["valkey-server"]
+          command: ["/scripts/valkey-start.sh"]
           args: ["/valkey-conf/valkey.conf"]
           securityContext:
             allowPrivilegeEscalation: false
@@ -140,6 +144,10 @@ spec:
             initialDelaySeconds: 0
             periodSeconds: 10
             timeoutSeconds: 1
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/sentinel-scripts/sentinel-prestop.sh"]
           resources:
             requests:
               cpu: 15m
@@ -149,6 +157,13 @@ spec:
               mountPath: /data
             - name: valkey-conf
               mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+            - name: sentinel-auth
+              mountPath: /sentinel-auth
+              readOnly: true
+            - name: sentinel-scripts
+              mountPath: /sentinel-scripts
         - name: metrics
           image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
           imagePullPolicy: "IfNotPresent"
@@ -193,3 +208,22 @@ spec:
           configMap:
             name: harbor-valkey-init-scripts
             defaultMode: 0555
+        - name: sentinel-scripts
+          configMap:
+            name: harbor-valkey-sentinel-scripts
+            defaultMode: 0555
+        - name: sentinel-auth
+          secret:
+            secretName: harbor-valkey-sentinel
+            defaultMode: 0400
+            items:
+              - key: sentinel
+                path: password
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: harbor
+              app.kubernetes.io/name: valkey
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
