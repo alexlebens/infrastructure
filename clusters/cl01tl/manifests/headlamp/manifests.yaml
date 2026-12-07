@@ -1,0 +1,675 @@
+---
+# Source: headlamp/charts/headlamp/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: headlamp
+  namespace: headlamp
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: headlamp/templates/service-account.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: headlamp-admin
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: headlamp-admin
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+
+---
+# Source: headlamp/charts/headlamp/templates/plugin-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: headlamp-plugin-config
+  namespace: headlamp
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  plugin.yml: |
+    plugins:
+      - name: cert-manager
+        source: https://artifacthub.io/packages/headlamp/headlamp-plugins/headlamp_cert-manager
+        version: 0.1.1
+      - name: external-secrets-operator
+        source: https://artifacthub.io/packages/headlamp/external-secrets-operator-headlamp-plugin/external-secrets-operator
+        version: 0.1.0-beta7
+      - name: ai-assistant
+        source: https://artifacthub.io/packages/headlamp/headlamp-plugins/headlamp_ai_assistant
+        version: 0.4.1-alpha
+    installOptions:
+      parallel: false
+      maxConcurrent: 1
+    
+
+---
+# Source: headlamp/templates/cluster-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform-admin
+  labels:
+    app.kubernetes.io/name: platform-admin
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+rules:
+  # Non-resource endpoints (API discovery, health checks, metrics, Swagger/OpenAPI)
+  - nonResourceURLs:
+      - '*'
+    verbs:
+      - '*'
+
+  # Cluster-wide read, create, update, and patch for all resources and API groups
+  - apiGroups:
+      - '*'
+    resources:
+      - '*'
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+
+  # Pod subresources and interactive troubleshooting (exec, attach, portforward, eviction)
+  - apiGroups:
+      - ''
+    resources:
+      - pods/attach
+      - pods/exec
+      - pods/portforward
+      - pods/proxy
+      - pods/eviction
+      - pods/status
+      - services/proxy
+      - services/status
+      - serviceaccounts/token
+    verbs:
+      - '*'
+
+  # Pod logs (read-only inspection, no deletion)
+  - apiGroups:
+      - ''
+    resources:
+      - pods/log
+    verbs:
+      - get
+      - list
+      - watch
+
+  # Node operations: allow inspect, label, annotate, cordon/uncordon, and taints.
+  - apiGroups:
+      - ''
+    resources:
+      - nodes
+      - nodes/status
+      - nodes/spec
+      - nodes/metrics
+      - nodes/log
+    verbs:
+      - get
+      - list
+      - watch
+      - update
+      - patch
+
+  # Core resource deletion (allows deleting pods, namespaces, PVCs, PVs, secrets, configmaps, etc. EXCEPT nodes)
+  - apiGroups:
+      - ''
+    resources:
+      - bindings
+      - componentstatuses
+      - configmaps
+      - endpoints
+      - events
+      - limitranges
+      - namespaces
+      - namespaces/finalize
+      - namespaces/status
+      - persistentvolumeclaims
+      - persistentvolumeclaims/status
+      - persistentvolumes
+      - persistentvolumes/status
+      - pods
+      - podtemplates
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - replicationcontrollers/status
+      - resourcequotas
+      - resourcequotas/status
+      - secrets
+      - serviceaccounts
+      - services
+    verbs:
+      - delete
+      - deletecollection
+
+  # Deletion on standard Kubernetes and homelab custom resource API groups
+  - apiGroups:
+      - admissionregistration.k8s.io
+      - apiextensions.k8s.io
+      - apiregistration.k8s.io
+      - apps
+      - authentication.k8s.io
+      - authorization.k8s.io
+      - autoscaling
+      - batch
+      - certificates.k8s.io
+      - coordination.k8s.io
+      - discovery.k8s.io
+      - events.k8s.io
+      - flowcontrol.apiserver.k8s.io
+      - gateway.networking.k8s.io
+      - internal.apiserver.k8s.io
+      - networking.k8s.io
+      - node.k8s.io
+      - policy
+      - rbac.authorization.k8s.io
+      - resource.k8s.io
+      - scheduling.k8s.io
+      - storage.k8s.io
+      - storagemigration.k8s.io
+      # Homelab CRD groups
+      - acme.cert-manager.io
+      - cert-manager.io
+      - ceph.rook.io
+      - elastic.co
+      - external-secrets.io
+      - generators.external-secrets.io
+      - grafana.integreatly.org
+      - k8s.mariadb.com
+      - mariadb.mmontes.io
+      - monitoring.coreos.com
+      - objectbucket.io
+      - operator.victoriametrics.com
+      - postgresql.cnpg.io
+      - secrets-store.csi.x-k8s.io
+      - snapshot.storage.k8s.io
+      - stackconfigpolicy.k8s.elastic.co
+      - tailscale.com
+      - talos.dev
+      - topology.node.k8s.io
+      - traefik.io
+      - volsync.backube
+    resources:
+      - '*'
+    verbs:
+      - delete
+      - deletecollection
+
+---
+# Source: headlamp/charts/headlamp/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: headlamp-admin
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: ServiceAccount
+  name: headlamp
+  namespace: headlamp
+
+---
+# Source: headlamp/templates/cluster-role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: platform-admin-oidc
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: platform-admin-oidc
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform-admin
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: oidc:platform-admin
+  - kind: ServiceAccount
+    name: headlamp-admin
+    namespace: headlamp
+
+---
+# Source: headlamp/charts/headlamp/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: headlamp
+  namespace: headlamp
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+
+---
+# Source: headlamp/charts/headlamp/templates/deployment.yaml
+# This block of code is used to extract the values from the env.
+# This is done to check if the values are non-empty and if they are, they are used in the deployment.yaml.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: headlamp
+  namespace: headlamp
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: headlamp
+      app.kubernetes.io/instance: headlamp
+  template:
+    metadata:
+      annotations:
+        match-regex.version-checker.io/headlamp-plugin: ^lts-alpine$
+        use-sha.version-checker.io/headlamp-plugin: "true"
+      labels:
+        app.kubernetes.io/name: headlamp
+        app.kubernetes.io/instance: headlamp
+    spec:
+      serviceAccountName: headlamp
+      automountServiceAccountToken: true
+      hostUsers: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: headlamp
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 101
+            runAsNonRoot: true
+            runAsUser: 100
+            seccompProfile:
+              type: RuntimeDefault
+          image: "ghcr.io/headlamp-k8s/headlamp:v0.46.0@sha256:8a0ef97527544baa2b35825940ddf4db6e2d09c30cd5aa31fd269ff604cc8b75"
+          imagePullPolicy: IfNotPresent
+          
+          # Check if externalSecret is enabled
+          envFrom:
+          - secretRef:
+              name: headlamp-oidc-secret
+          args:
+            - "-in-cluster"
+            - "-in-cluster-context-name=main"
+            - "-watch-plugins-changes"  
+            - "-oidc-use-cookie"
+            - "-plugins-dir=/headlamp/plugins"
+            - "-session-ttl=86400"
+            - "-oidc-client-id=$(OIDC_CLIENT_ID)"
+            - "-oidc-client-secret=$(OIDC_CLIENT_SECRET)"
+            - "-oidc-idp-issuer-url=$(OIDC_ISSUER_URL)"
+            - "-oidc-scopes=$(OIDC_SCOPES)"
+            - "-oidc-use-pkce=$(OIDC_USE_PKCE)"
+            - "-oidc-auto-login=true"
+          ports:
+            - name: http
+              containerPort: 4466
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: "/"
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+            successThreshold: 1
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: "/"
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+            successThreshold: 1
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 5m
+              memory: 80Mi
+          volumeMounts:
+            - name: plugins-dir
+              mountPath: /headlamp/plugins
+            - name: headlamp-tmp
+              mountPath: /tmp
+        - name: headlamp-plugin
+          image: node:lts-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -f "/config/plugin.yml" ]; then
+                echo "Installing plugins from config..."
+                cat /config/plugin.yml
+                # Use a writable cache directory
+                export NPM_CONFIG_CACHE=/tmp/npm-cache
+                # Use a writable config directory
+                export NPM_CONFIG_USERCONFIG=/tmp/npm-userconfig
+                mkdir -p /tmp/npm-cache /tmp/npm-userconfig
+                npx --yes @headlamp-k8s/pluginctl@latest install --config /config/plugin.yml --folderName /headlamp/plugins --watch
+              fi
+          volumeMounts:
+            - name: plugins-dir
+              mountPath: /headlamp/plugins
+            - name: plugin-config
+              mountPath: /config
+            - name: headlamp-plugins-tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: plugins-dir
+          emptyDir: {}
+        - name: plugin-config
+          configMap:
+            name: headlamp-plugin-config
+        - name: headlamp-plugins-tmp
+          emptyDir: {}
+        - name: headlamp-tmp
+          emptyDir: {}
+
+---
+# Source: headlamp/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: headlamp-oidc-secret
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: headlamp-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OIDC_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: clientId
+    - secretKey: OIDC_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: clientSecret
+    - secretKey: OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+    - secretKey: OIDC_SCOPES
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: scopes
+    - secretKey: OIDC_USE_PKCE
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: usePkce
+    - secretKey: OIDC_USE_COOKIE
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: useCookie
+    - secretKey: HEADLAMP_CONFIG_OIDC_VALIDATOR_IDP_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+    - secretKey: HEADLAMP_CONFIG_OIDC_VALIDATOR_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/headlamp
+        property: clientId
+
+---
+# Source: headlamp/charts/headlamp/templates/httproute.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: headlamp
+  namespace: headlamp
+  labels:
+    helm.sh/chart: headlamp-0.46.0
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/version: "0.46.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    gethomepage.dev/description: Headlamp
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Monitoring
+    gethomepage.dev/icon: sh-headlamp.webp
+    gethomepage.dev/name: Kubernetes
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://headlamp.headlamp:80
+    gethomepage.dev/weight: "50"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - headlamp.alexlebens.dev
+  rules:
+    - backendRefs:
+      - group: ""
+        kind: Service
+        name: headlamp
+        port: 80
+        weight: 1
+
+---
+# Source: headlamp/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: headlamp
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: headlamp
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Headlamp"
+  launchUrl: https://headlamp.alexlebens.dev
+  description: "An easy-to-use and extensible Kubernetes web UI."
+  callbackUrls:
+    - https://headlamp.alexlebens.dev/oidc-callback
+    - http://localhost:8000
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: platform-admin
+      namespace: pocket-id-operator
+  clientID: 131F7026-5D4E-4B1E-A941-0BF74C2DD9EB
+  clientSecretRef:
+    name: headlamp-oidc-secret
+    key: OIDC_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/headlamp.webp
+    darkLogoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/headlamp-light.webp
+
+---
+# Source: headlamp/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-headlamp-http-2xx
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-headlamp-http-2xx
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://headlamp.headlamp:80
+
+---
+# Source: headlamp/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-headlamp-http-2xx
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-headlamp-http-2xx
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://headlamp.alexlebens.dev
+
+---
+# Source: headlamp/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-headlamp-http-2xx
+  namespace: headlamp
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-headlamp-http-2xx
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://headlamp.alexlebens.dev
+
+---
+# Source: headlamp/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: headlamp
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: headlamp
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "headlamp"
+            - name: namespace
+              value: "headlamp"
+            - name: argocdApp
+              value: "headlamp"
+
+---
+# Source: headlamp/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: headlamp
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: headlamp
+    app.kubernetes.io/instance: headlamp
+    app.kubernetes.io/part-of: headlamp
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/headlamp

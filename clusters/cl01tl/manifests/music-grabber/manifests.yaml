@@ -1,0 +1,922 @@
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: music-grabber
+  labels:
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  namespace: music-grabber
+
+
+
+
+
+---
+# Source: music-grabber/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: music-grabber-nfs-storage
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber-nfs-storage
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: music-grabber-data
+  labels:
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  namespace: music-grabber
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: music-grabber/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: music-grabber-nfs-storage
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber-nfs-storage
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  volumeName: music-grabber-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: music-grabber
+  labels:
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    app.kubernetes.io/service: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  namespace: music-grabber
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/name: music-grabber
+
+
+
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: music-grabber
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  namespace: music-grabber
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: music-grabber
+      app.kubernetes.io/name: music-grabber
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: music-grabber
+        app.kubernetes.io/name: music-grabber
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: music-grabber
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: PUID
+            value: "1000"
+          - name: PGID
+            value: "1000"
+          - name: MUSIC_DIR
+            value: /mnt/store/Music Grabber/
+          - name: ENABLE_MUSICBRAINZ
+            value: "true"
+          - name: ORGANISE_BY_ARTIST
+            value: "true"
+          - name: NAVIDROME_URL
+            value: http://navidrome-main.navidrome:80
+          - name: NAVIDROME_USER
+            valueFrom:
+              secretKeyRef:
+                key: navidrome-user
+                name: music-grabber-config
+          - name: NAVIDROME_PASS
+            valueFrom:
+              secretKeyRef:
+                key: navidrome-password
+                name: music-grabber-config
+          - name: SLSKD_URL
+            value: http://slskd.slskd:5030
+          - name: SLSKD_USER
+            valueFrom:
+              secretKeyRef:
+                key: slskd-user
+                name: music-grabber-config
+          - name: SLSKD_PASS
+            valueFrom:
+              secretKeyRef:
+                key: slskd-password
+                name: music-grabber-config
+          - name: SLSKD_DOWNLOADS_PATH
+            value: /mnt/store/slskd/Downloads
+          image: g33kphr33k/musicgrabber:4.7.1@sha256:4bb9d8486f4dd4ef8c15ddb26870193c5e2994e9074eed62b344c21fc27cc5fb
+          name: main
+          resources:
+            requests:
+              cpu: 10m
+              memory: 115Mi
+          volumeMounts:
+          - mountPath: /data
+            name: data
+          - mountPath: /mnt/store/
+            name: music
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:8080
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_SET_XAUTHREQUEST
+            value: "true"
+          - name: OAUTH2_PROXY_PASS_USER_HEADERS
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          envFrom:
+          - secretRef:
+              name: music-grabber-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+          name: oauth
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 4180
+          resources:
+            requests:
+              cpu: 1m
+              memory: 15Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: music-grabber-data
+        - name: music
+          persistentVolumeClaim:
+            claimName: music-grabber-nfs-storage
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: music-grabber/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: music-grabber-oauth-proxy
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/music-grabber
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/music-grabber
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/music-grabber
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: music-grabber-data-backup-secret-a
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/music-grabber/music-grabber-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: music-grabber-data-backup-secret-c
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/music-grabber/music-grabber-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: music-grabber-data-backup-secret-d
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/music-grabber/music-grabber-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: music-grabber/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: music-grabber-config
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber-config
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: navidrome-user
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: user
+    - secretKey: navidrome-password
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: password
+    - secretKey: slskd-user
+      remoteRef:
+        key: /cl01tl/slskd/users/slskd
+        property: user
+    - secretKey: slskd-password
+      remoteRef:
+        key: /cl01tl/slskd/users/slskd
+        property: password
+
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: music-grabber
+  labels:
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  annotations:
+    gethomepage.dev/description: Music Grabber
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Music
+    gethomepage.dev/icon: sh-music-grabber.webp
+    gethomepage.dev/name: Replicate Music playlists
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://music-grabber.music-grabber:80
+    gethomepage.dev/weight: "100"
+  namespace: music-grabber
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "music-grabber.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: music-grabber
+          namespace: music-grabber
+          port: 4180
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: music-grabber/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: music-grabber
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Music Grabber"
+  launchUrl: https://music-grabber.alexlebens.dev
+  description: "A self-hosted music acquisition service."
+  callbackUrls:
+    - https://music-grabber.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 0BF3D1EA-4A90-48F6-ABB0-17FF2236ACD8
+  clientSecretRef:
+    name: music-grabber-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/music-grabber.webp
+
+---
+# Source: music-grabber/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-music-grabber-http-2xx
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-music-grabber-http-2xx
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://music-grabber.music-grabber:80
+
+---
+# Source: music-grabber/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-music-grabber-http-2xx
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-music-grabber-http-2xx
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://music-grabber.alexlebens.dev
+
+---
+# Source: music-grabber/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-music-grabber-http-2xx
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-music-grabber-http-2xx
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://music-grabber.alexlebens.dev
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: music-grabber-data-backup
+  namespace: music-grabber
+  labels:
+    app.kubernetes.io/name: music-grabber-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="music-grabber", phase="Failed", pod=~"volsync-.*music-grabber-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="music-grabber", owner_kind="Job", owner_name=~"volsync-.*music-grabber-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: music-grabber-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'music-grabber-data'.
+              Target: music-grabber-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="music-grabber-data-backup-source-a", obj_namespace="music-grabber"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="music-grabber", job_name=~"volsync-.*music-grabber-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: music-grabber-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'music-grabber-data' has not completed successfully in 36h (schedule: '55 9 * * *').
+              Target: music-grabber-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="music-grabber-data-backup-source-c", obj_namespace="music-grabber"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="music-grabber", job_name=~"volsync-.*music-grabber-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: music-grabber-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'music-grabber-data' has not completed successfully in 8d (schedule: '50 10 * * 1').
+              Target: music-grabber-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="music-grabber-data-backup-source-d", obj_namespace="music-grabber"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="music-grabber", job_name=~"volsync-.*music-grabber-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: music-grabber-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'music-grabber-data' has not completed successfully in 8d (schedule: '50 9 * * 1').
+              Target: music-grabber-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: music-grabber-data-backup-source-a
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-source-a
+spec:
+  sourcePVC: music-grabber-data
+  trigger:
+    schedule: 55 9 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: music-grabber-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: music-grabber-data-backup-source-c
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-source-c
+spec:
+  sourcePVC: music-grabber-data
+  trigger:
+    schedule: 50 10 * * 1
+  restic:
+    pruneIntervalDays: 6
+    repository: music-grabber-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: music-grabber/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: music-grabber-data-backup-source-d
+  namespace: music-grabber
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber-data-backup-source-d
+spec:
+  sourcePVC: music-grabber-data
+  trigger:
+    schedule: 50 9 * * 1
+  restic:
+    pruneIntervalDays: 34
+    repository: music-grabber-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: music-grabber/charts/music-grabber/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: music-grabber
+  labels:
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: music-grabber
+    helm.sh/chart: music-grabber-5.3.0
+  namespace: music-grabber
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - music-grabber
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: music-grabber
+      app.kubernetes.io/name: music-grabber
+      app.kubernetes.io/instance: music-grabber
+  endpoints:
+    - port: oauth-metrics
+
+
+
+
+  
+
+  
+
+---
+# Source: music-grabber/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: music-grabber
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: music-grabber
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: music-grabber
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "music-grabber"
+            - name: namespace
+              value: "music-grabber"
+            - name: argocdApp
+              value: "music-grabber"
+
+---
+# Source: music-grabber/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: music-grabber
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: music-grabber
+    app.kubernetes.io/instance: music-grabber
+    app.kubernetes.io/part-of: music-grabber
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/music-grabber

@@ -1,0 +1,2371 @@
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radarr
+  labels:
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: radarr-5.3.0
+  namespace: radarr
+
+
+
+
+
+---
+# Source: radarr/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: radarr-nfs-storage
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-nfs-storage
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: radarr-config
+  labels:
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: radarr-5.3.0
+  namespace: radarr
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "20Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: radarr/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: radarr-nfs-storage
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-nfs-storage
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  volumeName: radarr-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: radarr
+  labels:
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    app.kubernetes.io/service: radarr
+    helm.sh/chart: radarr-5.3.0
+  namespace: radarr
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 7878
+      protocol: TCP
+      name: http
+    - port: 9793
+      targetPort: 9793
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/name: radarr
+
+
+
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radarr
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: radarr-5.3.0
+  namespace: radarr
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: radarr
+      app.kubernetes.io/name: radarr
+  template:
+    metadata:
+      annotations: 
+        match-regex.version-checker.io/main: ^7\.0\.[0-9]+\.[0-9]+-ls[0-9]+$
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: radarr
+        app.kubernetes.io/name: radarr
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: radarr
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: PUID
+            value: "1000"
+          - name: PGID
+            value: "1000"
+          - name: RADARR__APP__INSTANCENAME
+            value: Radarr
+          - name: RADARR__APP__THEME
+            value: dark
+          - name: RADARR__APP__LAUNCHBROWSER
+            value: "false"
+          - name: RADARR__AUTH__APIKEY
+            valueFrom:
+              secretKeyRef:
+                key: key
+                name: radarr-key-secret
+          - name: RADARR__AUTH__METHOD
+            value: Oidc
+          - name: RADARR__AUTH__REQUIRED
+            value: DisabledForLocalAddresses
+          - name: RADARR__AUTH__OIDCAUTHORITY
+            value: https://auth.alexlebens.dev
+          - name: RADARR__AUTH__OIDCCLIENTID
+            valueFrom:
+              secretKeyRef:
+                key: clientId
+                name: radarr-oidc-secret
+          - name: RADARR__AUTH__OIDCCLIENTSECRET
+            valueFrom:
+              secretKeyRef:
+                key: clientSecret
+                name: radarr-oidc-secret
+          - name: RADARR__AUTH__OIDCUSERIDENTIFIER
+            value: alexanderlebens@gmail.com
+          - name: RADARR__AUTH__OIDCSCOPES
+            value: openid profile email
+          - name: RADARR__SERVER__BINDADDRESS
+            value: '*'
+          - name: RADARR__SERVER__PORT
+            value: "7878"
+          - name: RADARR__SERVER__SSLPORT
+            value: "9898"
+          - name: RADARR__SERVER__ENABLESSL
+            value: "false"
+          - name: RADARR__SERVER__URLBASE
+            value: ""
+          - name: RADARR__SERVER__ALLOWEDHOSTS
+            value: localhost;radarr;radarr.radarr;radarr.alexlebens.dev
+          - name: RADARR__SERVER__TRUSTEDNETWORKS
+            value: 10.244.0.0/16
+          - name: RADARR__POSTGRES__HOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: radarr-postgres-cluster-app
+          - name: RADARR__POSTGRES__PORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: radarr-postgres-cluster-app
+          - name: RADARR__POSTGRES__MAINDB
+            value: radarr-main
+          - name: RADARR__POSTGRES__LOGDB
+            value: radarr-log
+          - name: RADARR__POSTGRES__USER
+            valueFrom:
+              secretKeyRef:
+                key: username
+                name: radarr-postgres-cluster-app
+          - name: RADARR__POSTGRES__PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: radarr-postgres-cluster-app
+          - name: RADARR__LOG__LEVEL
+            value: debug
+          - name: RADARR__LOG__ANALYTICSENABLED
+            value: "false"
+          - name: RADARR__UPDATE__MECHANISM
+            value: Docker
+          - name: RADARR__UPDATE__BRANCH
+            value: master
+          image: ghcr.io/linuxserver/radarr:7.0.3.10918-ls330@sha256:aadd795db4c32fd8a94afce373491d37e8030a1c876b845b5eb37f18e79b9bda
+          livenessProbe:
+            httpGet:
+              httpHeaders:
+              - name: Host
+                value: localhost
+              path: /ping
+              port: 7878
+          name: main
+          readinessProbe:
+            httpGet:
+              httpHeaders:
+              - name: Host
+                value: localhost
+              path: /ping
+              port: 7878
+          resources:
+            requests:
+              cpu: 100m
+              memory: 290Mi
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              httpHeaders:
+              - name: Host
+                value: localhost
+              path: /ping
+              port: 7878
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /config
+            name: config
+          - mountPath: /mnt/store
+            name: media
+        - args:
+          - radarr
+          env:
+          - name: URL
+            value: http://localhost:7878
+          - name: PORT
+            value: "9793"
+          - name: APIKEY
+            valueFrom:
+              secretKeyRef:
+                key: key
+                name: radarr-key-secret
+          - name: ENABLE_ADDITIONAL_METRICS
+            value: "false"
+          - name: ENABLE_UNKNOWN_QUEUE_ITEMS
+            value: "false"
+          image: ghcr.io/onedr0p/exportarr:v2.3.0@sha256:af535d94061cf97a52e1661945ffba78c03f9443eae7c0da1a80a5a4be56b520
+          name: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 45Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+      volumes: 
+        - name: config
+          persistentVolumeClaim:
+            claimName: radarr-config
+        - name: media
+          persistentVolumeClaim:
+            claimName: radarr-nfs-storage
+
+
+  
+
+---
+# Source: radarr/charts/postgres-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: radarr-postgres-cluster
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql-standard-trixie
+    major: 19
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 50m
+      memory: 420Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 256MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: false
+      parameters:
+        barmanObjectName: radarr-postgres-backup
+        serverName: radarr-postgres-pg19-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: radarr-postgres-pg19-backup-1
+  externalClusters:
+    - name: radarr-postgres-pg19-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: radarr-postgres-recovery
+          serverName: radarr-postgres-pg19-backup-1
+---
+# Source: radarr/charts/postgres-cluster/templates/database.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: radarr-postgres-database-radarr-main
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-database-radarr-main
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: radarr-main
+  cluster:
+    name: radarr-postgres-cluster
+  ensure: present
+  owner: app
+  template: template1
+  encoding: UTF8
+  databaseReclaimPolicy: retain
+
+---
+# Source: radarr/charts/postgres-cluster/templates/database.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: radarr-postgres-database-radarr-log
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-database-radarr-log
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: radarr-log
+  cluster:
+    name: radarr-postgres-cluster
+  ensure: present
+  owner: app
+  template: template1
+  encoding: UTF8
+  databaseReclaimPolicy: retain
+
+---
+# Source: radarr/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-oidc-secret
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/radarr
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/radarr
+        property: clientSecret
+
+---
+# Source: radarr/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-postgres-backup-secret
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-backup-secret
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: radarr/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-postgres-recovery-secret
+  namespace: radarr
+  labels:
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-postgres-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: radarr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-config-backup-secret-a
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/radarr/radarr-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: radarr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-config-backup-secret-c
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/radarr/radarr-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: radarr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-config-backup-secret-d
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/radarr/radarr-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: radarr/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: radarr-key-secret
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-key-secret
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: key
+      remoteRef:
+        key: /cl01tl/radarr/key
+        property: key
+
+---
+# Source: radarr/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: radarr
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: radarr
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-applications
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 1,
+          "panels": [],
+          "title": "Movies Overview",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 1,
+            "w": 5,
+            "h": 14
+          },
+          "id": 2,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_queue_total{namespace=~\"$namespace\"}) or vector(0)",
+              "legendFormat": "Queued",
+              "refId": "A",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_history_total{namespace=~\"$namespace\"})",
+              "legendFormat": "History",
+              "refId": "B",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_wanted_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Wanted",
+              "refId": "C",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "title": "Downloads & Queue",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 5,
+            "y": 1,
+            "w": 5,
+            "h": 14
+          },
+          "id": 3,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Total",
+              "refId": "A",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_monitored_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Monitored",
+              "refId": "B",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_downloaded_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Downloaded",
+              "refId": "C",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_missing_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Missing",
+              "refId": "D",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "title": "Movie Library",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                }
+              },
+              "mappings": [],
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 10,
+            "y": 1,
+            "w": 9,
+            "h": 14
+          },
+          "id": 4,
+          "options": {
+            "displayLabels": ["percent"],
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "showLegend": true,
+              "values": ["value", "percent"]
+            },
+            "pieType": "donut",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sort_desc(sum by (quality) (radarr_movie_quality_total{namespace=~\"$namespace\"}))",
+              "legendFormat": "{{quality}}",
+              "refId": "A",
+              "range": true
+            }
+          ],
+          "title": "Movie Quality",
+          "type": "piechart"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 19,
+            "y": 1,
+            "w": 5,
+            "h": 14
+          },
+          "id": 5,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "min(radarr_system_status{namespace=~\"$namespace\"})",
+              "legendFormat": "Status",
+              "refId": "A",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_system_health_issues{namespace=~\"$namespace\"}) or vector(0)",
+              "legendFormat": "Health Issues",
+              "refId": "B",
+              "instant": true,
+              "range": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(radarr_movie_cutoff_unmet_total{namespace=~\"$namespace\"})",
+              "legendFormat": "Cutoff Unmet",
+              "refId": "C",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "title": "System Health",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 15
+          },
+          "id": 10,
+          "panels": [],
+          "title": "Storage",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "decbytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 16,
+            "w": 12,
+            "h": 5
+          },
+          "id": 11,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (namespace) (radarr_movie_filesize_total{namespace=~\"$namespace\"})",
+              "legendFormat": "{{namespace}}",
+              "refId": "A",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "title": "Storage Used",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "decbytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 16,
+            "w": 12,
+            "h": 5
+          },
+          "id": 12,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (namespace) (radarr_rootfolder_freespace_bytes{namespace=~\"$namespace\"})",
+              "legendFormat": "{{namespace}}",
+              "refId": "A",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "title": "Storage Available",
+          "type": "stat"
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["applications", "movies", "radarr"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "allValue": ".*",
+            "current": {
+              "selected": true,
+              "text": ["All"],
+              "value": ["$__all"]
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(radarr_system_status, namespace)",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Namespace",
+            "multi": true,
+            "name": "namespace",
+            "options": [],
+            "query": {
+              "qryType": 1,
+              "query": "label_values(radarr_system_status, namespace)",
+              "refId": "Var-namespace"
+            },
+            "refresh": 2,
+            "regex": "",
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-24h",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Radarr",
+      "uid": "5a1973300f5165a84fd01a90",
+      "id": null
+    }
+
+
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: radarr
+  labels:
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: radarr-5.3.0
+  annotations:
+    gethomepage.dev/description: Radarr
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Movies
+    gethomepage.dev/icon: sh-radarr.webp
+    gethomepage.dev/name: Movies
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://radarr.radarr:80
+    gethomepage.dev/weight: "50"
+    gethomepage.dev/widget.enableQueue: "false"
+    gethomepage.dev/widget.fields: '["wanted", "queued", "movies"]'
+    gethomepage.dev/widget.key: '{{HOMEPAGE_VAR_RADARR_KEY}}'
+    gethomepage.dev/widget.type: radarr
+    gethomepage.dev/widget.url: http://radarr.radarr:80
+  namespace: radarr
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "radarr.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: radarr
+          namespace: radarr
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: radarr/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: radarr-postgres-backup
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/radarr/radarr-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: radarr-postgres-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: radarr-postgres-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: radarr-postgres-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: radarr/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: radarr-postgres-recovery
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-recovery
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/radarr/radarr-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: radarr-postgres-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: radarr-postgres-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: radarr-postgres-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: radarr/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: radarr
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Radarr"
+  launchUrl: https://radarr.alexlebens.dev
+  description: "A movie collection manager for Usenet and BitTorrent users."
+  callbackUrls:
+    - https://radarr.alexlebens.dev/signin-oidc
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+  clientID: 4FB064F1-78E4-43F0-94D3-982FD185411A
+  clientSecretRef:
+    name: radarr-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/radarr.webp
+
+---
+# Source: radarr/charts/postgres-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: radarr-postgres-cluster
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: radarr-postgres-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: radarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-radarr-http-2xx
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-radarr-http-2xx
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://radarr.radarr:80
+
+---
+# Source: radarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-radarr-http-2xx
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-radarr-http-2xx
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://radarr.alexlebens.dev
+
+---
+# Source: radarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-radarr-http-2xx
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-radarr-http-2xx
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://radarr.alexlebens.dev
+
+---
+# Source: radarr/charts/postgres-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: radarr-postgres-alert-rules
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-alert-rules
+    cnpg.io/cluster: radarr-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/radarr-postgres
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="radarr"} - cnpg_pg_replication_is_wal_receiver_up{namespace="radarr"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="radarr"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="radarr"} - cnpg_pg_replication_is_wal_receiver_up{namespace="radarr"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="radarr"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="radarr",pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "radarr/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="radarr",pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "radarr/radarr-postgres-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="radarr", persistentvolumeclaim=~"radarr-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="radarr",pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="radarr",pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="radarr",pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "radarr/radarr-postgres-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="radarr", pod=~"radarr-postgres-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: radarr
+            cnpg_cluster: radarr-postgres-cluster
+
+---
+# Source: radarr/charts/volsync-target-config/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: radarr-config-backup
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-config-backup
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="radarr", phase="Failed", pod=~"volsync-.*radarr-config-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="radarr", owner_kind="Job", owner_name=~"volsync-.*radarr-config-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: radarr-config
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'radarr-config'.
+              Target: radarr-config-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="radarr-config-backup-source-a", obj_namespace="radarr"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="radarr", job_name=~"volsync-.*radarr-config-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: radarr-config
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'radarr-config' has not completed successfully in 36h (schedule: '5 11 * * *').
+              Target: radarr-config-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="radarr-config-backup-source-c", obj_namespace="radarr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="radarr", job_name=~"volsync-.*radarr-config-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: radarr-config
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'radarr-config' has not completed successfully in 8d (schedule: '0 11 * * 1').
+              Target: radarr-config-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="radarr-config-backup-source-d", obj_namespace="radarr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="radarr", job_name=~"volsync-.*radarr-config-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: radarr-config
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'radarr-config' has not completed successfully in 8d (schedule: '0 10 * * 1').
+              Target: radarr-config-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: radarr/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: radarr
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  groups:
+    - name: radarr
+      rules:
+        - alert: ExportarrAbsent
+          annotations:
+            description: Radarr Exportarr has disappeared from Prometheus
+              service discovery.
+            summary: Exportarr is down.
+          expr: |
+            absent(up{job=~".*radarr.*"} == 1)
+          for: 5m
+          labels:
+            severity: critical
+        - alert: RadarrDown
+          annotations:
+            description: Radarr service is down.
+            summary: Radarr is down.
+          expr: |
+            radarr_system_status{job=~".*radarr.*"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: radarr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: radarr-config-backup-source-a
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-source-a
+spec:
+  sourcePVC: radarr-config
+  trigger:
+    schedule: 5 11 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: radarr-config-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: radarr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: radarr-config-backup-source-c
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-source-c
+spec:
+  sourcePVC: radarr-config
+  trigger:
+    schedule: 0 11 * * 1
+  restic:
+    pruneIntervalDays: 6
+    repository: radarr-config-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: radarr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: radarr-config-backup-source-d
+  namespace: radarr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr-config-backup-source-d
+spec:
+  sourcePVC: radarr-config
+  trigger:
+    schedule: 0 10 * * 1
+  restic:
+    pruneIntervalDays: 34
+    repository: radarr-config-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: radarr/charts/postgres-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: radarr-postgres-scheduled-backup
+  namespace: radarr
+  labels:
+    app.kubernetes.io/name: radarr-postgres-scheduled-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 0 7 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: radarr-postgres-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: radarr-postgres-backup
+
+---
+# Source: radarr/charts/radarr/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: radarr
+  labels:
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: radarr
+    helm.sh/chart: radarr-5.3.0
+  namespace: radarr
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - radarr
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: radarr
+      app.kubernetes.io/name: radarr
+      app.kubernetes.io/instance: radarr
+  endpoints:
+    - interval: 3m
+      port: metrics
+      scrapeTimeout: 1m
+
+
+
+
+  
+
+  
+
+---
+# Source: radarr/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: radarr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: radarr
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: radarr
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "radarr"
+            - name: namespace
+              value: "radarr"
+            - name: argocdApp
+              value: "radarr"
+
+---
+# Source: radarr/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: radarr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: radarr
+    app.kubernetes.io/instance: radarr
+    app.kubernetes.io/part-of: radarr
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/radarr

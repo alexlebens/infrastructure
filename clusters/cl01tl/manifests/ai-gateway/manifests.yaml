@@ -1,0 +1,1943 @@
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-gateway
+  labels:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  namespace: ai-gateway
+
+
+
+
+
+---
+# Source: ai-gateway/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-gateway-config
+  namespace: ai-gateway
+  labels:
+    app.kubernetes.io/name: ai-gateway-config
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+data:
+  config.json: |
+    {
+      "$schema": "https://www.getbifrost.ai/schema",
+      "setup_token": "env.BIFROST_SETUP_TOKEN",
+      "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+      "client": {
+        "drop_excess_requests": false,
+        "enable_logging": true,
+        "enforce_auth_on_inference": true,
+        "whitelisted_routes": ["/metrics", "/healthz"]
+      },
+      "providers": {
+        "gemini": {
+          "keys": [
+            {
+              "name": "gemini-primary",
+              "value": "env.GEMINI_API_KEY",
+              "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"],
+              "weight": 1.0
+            }
+          ]
+        },
+        "ollama": {
+          "network_config": {
+            "allow_private_network": true,
+            "default_request_timeout_in_seconds": 1800
+          },
+          "keys": [
+            {
+              "name": "llama-server-pd05wd",
+              "url": "http://pd05wd.alexlebens.dev:8080",
+              "ollama_key_config": {
+                "url": "http://pd05wd.alexlebens.dev:8080"
+              },
+              "value": "env.LLAMA_SERVER_API_KEY",
+              "models": ["gemma4", "gemma4:12b"],
+              "weight": 1.0
+            },
+            {
+              "name": "llama-server-embedding-pd05wd",
+              "url": "http://pd05wd.alexlebens.dev:8081",
+              "ollama_key_config": {
+                "url": "http://pd05wd.alexlebens.dev:8081"
+              },
+              "value": "env.LLAMA_SERVER_API_KEY",
+              "models": ["embeddinggemma-2:latest", "embeddinggemma-2", "text-embedding-ada-002", "text-embedding-3-small"],
+              "weight": 1.0
+            },
+            {
+              "name": "llama-server-gemma4-e4b",
+              "url": "http://llama-server-gemma4-e4b.llama-server:8080",
+              "ollama_key_config": {
+                "url": "http://llama-server-gemma4-e4b.llama-server:8080"
+              },
+              "value": "env.LLAMA_SERVER_API_KEY",
+              "models": ["gemma4", "gemma4:e4b"],
+              "weight": 0.0
+            },
+            {
+              "name": "llama-server-embeddinggemma-2",
+              "url": "http://llama-server-embeddinggemma-2.llama-server:8081",
+              "ollama_key_config": {
+                "url": "http://llama-server-embeddinggemma-2.llama-server:8081"
+              },
+              "value": "env.LLAMA_SERVER_API_KEY",
+              "models": ["embeddinggemma-2:latest", "embeddinggemma-2", "text-embedding-ada-002", "text-embedding-3-small"],
+              "weight": 0.0
+            }
+          ]
+        }
+      },
+      "governance": {
+        "routing_rules": [
+          {
+            "id": "rule-gemma4-routing",
+            "name": "gemma4-routing",
+            "priority": 0,
+            "cel_expression": "model == 'gemma4' || model == 'gemma4:e4b' || model == 'gemma4:12b'",
+            "targets": [
+              {
+                "provider": "ollama",
+                "provider_key_name": "llama-server-pd05wd",
+                "model": "gemma4:12b",
+                "weight": 1.0
+              }
+            ],
+            "fallbacks": [
+              {
+                "provider": "ollama",
+                "provider_key_name": "llama-server-gemma4-e4b",
+                "model": "gemma4:e4b"
+              }
+            ]
+          },
+          {
+            "id": "rule-embeddings-routing",
+            "name": "embeddings-routing",
+            "priority": 1,
+            "cel_expression": "model == 'embeddinggemma-2:latest' || model == 'embeddinggemma-2' || model == 'text-embedding-ada-002' || model == 'text-embedding-3-small'",
+            "targets": [
+              {
+                "provider": "ollama",
+                "provider_key_name": "llama-server-embedding-pd05wd",
+                "model": "embeddinggemma-2:latest",
+                "weight": 1.0
+              }
+            ],
+            "fallbacks": [
+              {
+                "provider": "ollama",
+                "provider_key_name": "llama-server-embeddinggemma-2",
+                "model": "embeddinggemma-2:latest"
+              }
+            ]
+          }
+        ],
+        "virtual_keys": [
+          {
+            "id": "vk-librechat",
+            "name": "LibreChat Virtual Key",
+            "value": "env.LIBRECHAT_VIRTUAL_KEY",
+            "description": "Virtual key for LibreChat accessing Gemini and local Ollama inference models",
+            "is_active": true,
+            "provider_configs": [
+              {
+                "provider": "gemini",
+                "key_ids": ["*"],
+                "allowed_models": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "regex:gemini-.*"]
+              },
+              {
+                "provider": "ollama",
+                "key_ids": ["*"],
+                "allowed_models": [
+                  "gemma4",
+                  "gemma4:12b",
+                  "gemma4:e4b",
+                  "regex:gemma4.*",
+                  "embeddinggemma-2:latest",
+                  "embeddinggemma-2",
+                  "regex:embeddinggemma.*",
+                  "text-embedding-ada-002",
+                  "text-embedding-3-small"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "vk-homelab",
+            "name": "Homelab Services Virtual Key",
+            "value": "env.HOMELAB_VIRTUAL_KEY",
+            "description": "Virtual key for internal homelab services restricted to local Ollama inference",
+            "is_active": true,
+            "provider_configs": [
+              {
+                "provider": "ollama",
+                "key_ids": ["*"],
+                "allowed_models": [
+                  "gemma4",
+                  "gemma4:12b",
+                  "gemma4:e4b",
+                  "regex:gemma4.*",
+                  "embeddinggemma-2:latest",
+                  "embeddinggemma-2",
+                  "regex:embeddinggemma.*",
+                  "text-embedding-ada-002",
+                  "text-embedding-3-small"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "config_store": {
+        "enabled": true,
+        "type": "sqlite",
+        "config": {
+          "path": "/app/data/config.db"
+        }
+      }
+    }
+
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: ai-gateway-data
+  labels:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  namespace: ai-gateway
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-gateway
+  labels:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    app.kubernetes.io/service: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  namespace: ai-gateway
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/name: ai-gateway
+
+
+
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-gateway
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: ai-gateway
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: ai-gateway
+      app.kubernetes.io/name: ai-gateway
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: ai-gateway
+        app.kubernetes.io/name: ai-gateway
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: ai-gateway
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: BIFROST_HOST
+            value: 0.0.0.0
+          - name: BIFROST_PORT
+            value: "8080"
+          - name: TZ
+            value: America/Chicago
+          - name: BIFROST_ENCRYPTION_KEY
+            valueFrom:
+              secretKeyRef:
+                key: BIFROST_ENCRYPTION_KEY
+                name: bifrost-secrets
+          - name: BIFROST_SETUP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: BIFROST_SETUP_TOKEN
+                name: bifrost-secrets
+          - name: GEMINI_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: GEMINI_API_KEY
+                name: bifrost-secrets
+          - name: LIBRECHAT_VIRTUAL_KEY
+            valueFrom:
+              secretKeyRef:
+                key: LIBRECHAT_VIRTUAL_KEY
+                name: bifrost-secrets
+          - name: HOMELAB_VIRTUAL_KEY
+            valueFrom:
+              secretKeyRef:
+                key: HOMELAB_VIRTUAL_KEY
+                name: bifrost-secrets
+          - name: LLAMA_SERVER_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: LLAMA_SERVER_API_KEY
+                name: bifrost-secrets
+          image: maximhq/bifrost:v2.8.0@sha256:0aabbad1f76822d03071470fc1fdd05957392f5568080b74410f5a852123afc5
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+          - mountPath: /app/data/config.json
+            name: config
+            readOnly: true
+            subPath: config.json
+          - mountPath: /app/data
+            name: data
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - configMap:
+            name: ai-gateway-config
+          name: config
+        - name: data
+          persistentVolumeClaim:
+            claimName: ai-gateway-data
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ai-gateway-data-backup-secret-a
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/ai-gateway/ai-gateway-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ai-gateway-data-backup-secret-c
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/ai-gateway/ai-gateway-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ai-gateway-data-backup-secret-d
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/ai-gateway/ai-gateway-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: ai-gateway/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bifrost-secrets
+  namespace: ai-gateway
+  labels:
+    app.kubernetes.io/name: bifrost-secrets
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: GEMINI_API_KEY
+      remoteRef:
+        key: /google/gemini/key
+        property: librechat
+    - secretKey: BIFROST_ENCRYPTION_KEY
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: encryption-key
+    - secretKey: BIFROST_SETUP_TOKEN
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: setup-token
+    - secretKey: LIBRECHAT_VIRTUAL_KEY
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: librechat-virtual-key
+    - secretKey: HOMELAB_VIRTUAL_KEY
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: homelab-virtual-key
+    - secretKey: LLAMA_SERVER_API_KEY
+      remoteRef:
+        key: /cl01tl/llama-server/key
+        property: api-key
+
+---
+# Source: ai-gateway/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: ai-processing
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: ai-processing
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-platform
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "datasource",
+              "uid": "grafana"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "target": {
+              "limit": 100,
+              "matchAny": false,
+              "tags": [],
+              "type": "dashboard"
+            },
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 1,
+          "title": "AI System Overview",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 1
+                  },
+                  {
+                    "color": "red",
+                    "value": 5
+                  }
+                ]
+              }
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 0,
+            "y": 1
+          },
+          "id": 2,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Total Queued (Deferred)",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(llamacpp:requests_deferred) or vector(0)",
+              "instant": true,
+              "legendFormat": "Queued Requests",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 4,
+            "y": 1
+          },
+          "id": 3,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Active Processing Requests",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(llamacpp:requests_processing) or vector(0)",
+              "instant": true,
+              "legendFormat": "Active Requests",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 5
+                  },
+                  {
+                    "color": "green",
+                    "value": 15
+                  }
+                ]
+              },
+              "unit": "tps"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 8,
+            "y": 1
+          },
+          "id": 4,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Peak Generation Speed",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max(llamacpp:predicted_tokens_seconds{service=~\"$service\"}) or vector(0)",
+              "instant": true,
+              "legendFormat": "Decode Speed",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 75
+                  },
+                  {
+                    "color": "red",
+                    "value": 90
+                  }
+                ]
+              },
+              "unit": "percent"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 12,
+            "y": 1
+          },
+          "id": 5,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Prompt Cache Hit Ratio",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "(sum(rate(llamacpp:prompt_tokens_cached_total{service=~\"$service\"}[$__rate_interval])) / clamp_min(sum(rate(llamacpp:prompt_tokens_total{service=~\"$service\"}[$__rate_interval])), 1e-9)) * 100 or vector(0)",
+              "instant": true,
+              "legendFormat": "Cache Hit %",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "mappings": [],
+              "unit": "reqps"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 16,
+            "y": 1
+          },
+          "id": 6,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Gateway Upstream Rate",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(rate(bifrost_upstream_requests_total[5m])) or vector(0)",
+              "instant": true,
+              "legendFormat": "Rate",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 2
+                  },
+                  {
+                    "color": "red",
+                    "value": 10
+                  }
+                ]
+              },
+              "unit": "s"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 20,
+            "y": 1
+          },
+          "id": 7,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "title": "Gateway p95 Latency",
+          "type": "stat",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "histogram_quantile(0.95, sum(rate(bifrost_upstream_latency_seconds_bucket[5m])) by (le)) or vector(0)",
+              "instant": true,
+              "legendFormat": "p95",
+              "range": false,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "id": 8,
+          "title": "Queue Depth & Concurrency",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Queued Requests",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "gradientMode": "opacity",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 5,
+                "showPoints": "auto",
+                "spanNulls": false
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 2
+                  },
+                  {
+                    "color": "red",
+                    "value": 5
+                  }
+                ]
+              }
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 6
+          },
+          "id": 9,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Request Queue Depth (Deferred)",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "llamacpp:requests_deferred{service=~\"$service\"}",
+              "legendFormat": "{{service}} - queue depth",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Active Requests",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "gradientMode": "opacity",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              }
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 6
+          },
+          "id": 10,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Active Requests Processing",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "llamacpp:requests_processing{service=~\"$service\"}",
+              "legendFormat": "{{service}} - processing",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 14
+          },
+          "id": 11,
+          "title": "Inference Throughput & Latency",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Tokens / Sec",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              },
+              "unit": "tps"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 15
+          },
+          "id": 12,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Token Generation Speed (Decode)",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "llamacpp:predicted_tokens_seconds{service=~\"$service\"}",
+              "legendFormat": "{{service}} decode (t/s)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Tokens / Sec",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              },
+              "unit": "tps"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 15
+          },
+          "id": 13,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Prompt Processing Speed (Prefill)",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "llamacpp:prompt_tokens_seconds{service=~\"$service\"}",
+              "legendFormat": "{{service}} prefill (t/s)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Latency (s)",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 15
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Gateway Upstream Latency Percentiles",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "histogram_quantile(0.50, sum(rate(bifrost_upstream_latency_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p50",
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "histogram_quantile(0.95, sum(rate(bifrost_upstream_latency_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p95",
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "histogram_quantile(0.99, sum(rate(bifrost_upstream_latency_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p99",
+              "refId": "C"
+            }
+          ]
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 23
+          },
+          "id": 15,
+          "title": "Memory & Cache Saturation",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "KV Cache %",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              },
+              "unit": "short"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 24
+          },
+          "id": 16,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Prompt Cache & Token Throughput",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (service) (rate(llamacpp:prompt_tokens_cached_total{service=~\"$service\"}[$__rate_interval]))",
+              "legendFormat": "{{service}} - cached prompt tok/s",
+              "refId": "A",
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (service) (rate(llamacpp:tokens_predicted_total{service=~\"$service\"}[$__rate_interval]))",
+              "legendFormat": "{{service}} - predicted tok/s",
+              "refId": "B",
+              "range": true
+            }
+          ]
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Busy Slots",
+                "axisPlacement": "auto",
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "auto"
+              }
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 24
+          },
+          "id": 17,
+          "options": {
+            "legend": {
+              "calcs": ["mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "title": "Busy Slots per Decode Batch",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "llamacpp:n_busy_slots_per_decode{service=~\"$service\"}",
+              "legendFormat": "{{service}} - busy slots",
+              "refId": "A"
+            }
+          ]
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["platform", "llama-server", "bifrost"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "current": {},
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(llamacpp:requests_processing, service)",
+            "hide": 0,
+            "includeAll": true,
+            "multi": true,
+            "name": "service",
+            "options": [],
+            "query": {
+              "query": "label_values(llamacpp:requests_processing, service)",
+              "refId": "PrometheusVariableQueryEditor-service"
+            },
+            "refresh": 2,
+            "regex": "",
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-7d",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "AI Processing & Inference",
+      "uid": "ai-processing",
+      "id": null
+    }
+
+
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ai-gateway
+  labels:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  annotations:
+    gethomepage.dev/description: Bifrost
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Automation
+    gethomepage.dev/icon: mdi-brain
+    gethomepage.dev/name: AI Gateway
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://ai-gateway.ai-gateway:8080/health
+    gethomepage.dev/weight: "300"
+  namespace: ai-gateway
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "ai-gateway.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: ai-gateway
+          namespace: ai-gateway
+          port: 8080
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: ai-gateway/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-ai-gateway-http-2xx
+  namespace: ai-gateway
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-ai-gateway-http-2xx
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://ai-gateway.ai-gateway:8080/health
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-gateway-data-backup
+  namespace: ai-gateway
+  labels:
+    app.kubernetes.io/name: ai-gateway-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="ai-gateway", phase="Failed", pod=~"volsync-.*ai-gateway-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="ai-gateway", owner_kind="Job", owner_name=~"volsync-.*ai-gateway-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: ai-gateway-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'ai-gateway-data'.
+              Target: ai-gateway-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="ai-gateway-data-backup-source-a", obj_namespace="ai-gateway"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="ai-gateway", job_name=~"volsync-.*ai-gateway-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: ai-gateway-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'ai-gateway-data' has not completed successfully in 36h (schedule: '35 7 * * *').
+              Target: ai-gateway-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="ai-gateway-data-backup-source-c", obj_namespace="ai-gateway"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="ai-gateway", job_name=~"volsync-.*ai-gateway-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: ai-gateway-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'ai-gateway-data' has not completed successfully in 8d (schedule: '30 10 * * 1').
+              Target: ai-gateway-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="ai-gateway-data-backup-source-d", obj_namespace="ai-gateway"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="ai-gateway", job_name=~"volsync-.*ai-gateway-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: ai-gateway-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'ai-gateway-data' has not completed successfully in 8d (schedule: '30 9 * * 1').
+              Target: ai-gateway-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: ai-gateway-data-backup-source-a
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-source-a
+spec:
+  sourcePVC: ai-gateway-data
+  trigger:
+    schedule: 35 7 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: ai-gateway-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 65532
+      runAsGroup: 65532
+      runAsUser: 65532
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: ai-gateway-data-backup-source-c
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-source-c
+spec:
+  sourcePVC: ai-gateway-data
+  trigger:
+    schedule: 30 10 * * 1
+  restic:
+    pruneIntervalDays: 6
+    repository: ai-gateway-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 65532
+      runAsGroup: 65532
+      runAsUser: 65532
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: ai-gateway/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: ai-gateway-data-backup-source-d
+  namespace: ai-gateway
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway-data-backup-source-d
+spec:
+  sourcePVC: ai-gateway-data
+  trigger:
+    schedule: 30 9 * * 1
+  restic:
+    pruneIntervalDays: 34
+    repository: ai-gateway-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 65532
+      runAsGroup: 65532
+      runAsUser: 65532
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: ai-gateway/charts/ai-gateway/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ai-gateway
+  labels:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: ai-gateway
+    helm.sh/chart: ai-gateway-5.3.0
+  namespace: ai-gateway
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - ai-gateway
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: ai-gateway
+      app.kubernetes.io/name: ai-gateway
+      app.kubernetes.io/instance: ai-gateway
+  endpoints:
+    - interval: 15s
+      port: http
+
+
+
+
+  
+
+  
+
+---
+# Source: ai-gateway/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: ai-gateway
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: ai-gateway
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: ai-gateway
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "ai-gateway"
+            - name: namespace
+              value: "ai-gateway"
+            - name: argocdApp
+              value: "ai-gateway"
+
+---
+# Source: ai-gateway/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: ai-gateway
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: ai-gateway
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/part-of: ai-gateway
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/ai-gateway

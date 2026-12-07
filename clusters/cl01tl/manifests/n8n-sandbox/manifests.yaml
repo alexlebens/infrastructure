@@ -1,0 +1,958 @@
+---
+# Source: n8n-sandbox/templates/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: n8n-sandbox-api
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: n8n
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: n8n
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-prometheus-stack
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+    - ports:
+        - port: grpc
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: n8n-sandbox
+              app.kubernetes.io/instance: n8n-sandbox
+              app.kubernetes.io/component: privileged-runner
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: n8n-sandbox-privileged-runner
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: privileged-runner
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+        - port: control-grpc
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: n8n-sandbox
+              app.kubernetes.io/instance: n8n-sandbox
+              app.kubernetes.io/component: api
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-prometheus-stack
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+
+---
+# Source: n8n-sandbox/templates/service-account.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: n8n-sandbox-runner-prune
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-runner-prune
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: n8n-sandbox-api-config
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+data:
+  SANDBOX_API_LISTEN_ADDR: ":8080"
+  SANDBOX_API_GRPC_LISTEN_ADDR: ":9090"
+  SANDBOX_API_METRICS_LISTEN_ADDR: ""
+  SANDBOX_API_STORE: "sqlite"
+  SANDBOX_API_DATA_DIR: "/tmp/sandbox-api"
+  SANDBOX_API_MAX_FILE_BYTES: "10485760"
+  SANDBOX_API_MAX_TASK_INPUT_BYTES: "67108864"
+  SANDBOX_API_DEFAULT_MAX_SANDBOXES: "50"
+  SANDBOX_API_MAX_INFLIGHT_PER_TENANT: "512"
+  SANDBOX_API_ENABLE_CORS: "false"
+  SANDBOX_API_METRICS_ENABLED: "true"
+  SANDBOX_API_RUNNER_HEARTBEAT_GRACE: "45s"
+  SANDBOX_API_IDLE_STOP_AFTER: "1h"
+  SANDBOX_API_IDLE_DELETE_AFTER: "24h"
+  SANDBOX_API_IDLE_DELETE_SAFETY_BUFFER: "1m"
+  SANDBOX_API_IDLE_SWEEP_INTERVAL: "1m"
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: n8n-sandbox-privileged-runner-config
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+data:
+  SANDBOX_RUNNER_DOCKER_SANDBOX_IMAGE: "n8nio/n8n-sandbox-service-sandbox:1.18.0"
+  SANDBOX_RUNNER_DOCKER_HOST: "unix:///var/run/docker.sock"
+  SANDBOX_RUNNER_LISTEN_ADDR: ":8080"
+  SANDBOX_RUNNER_CONTROL_GRPC_LISTEN_ADDR: ":9091"
+  SANDBOX_RUNNER_DATA_DIR: "/var/sandboxes"
+  SANDBOX_RUNNER_CAPACITY_TOTAL: "1000"
+  SANDBOX_RUNNER_MAX_FILE_BYTES: "10485760"
+  SANDBOX_RUNNER_MAX_TASK_INPUT_BYTES: "67108864"
+  SANDBOX_RUNNER_MAX_INFLIGHT_PER_SANDBOX: "256"
+  SANDBOX_RUNNER_MAX_EXEC_TIMEOUT: "15m"
+  SANDBOX_RUNNER_METRICS_ENABLED: "true"
+  SANDBOX_RUNNER_DEFAULT_MEMORY_MB: "512"
+  SANDBOX_RUNNER_DEFAULT_CPU_PERCENT: "100"
+  SANDBOX_RUNNER_DEFAULT_PIDS_MAX: "256"
+  SANDBOX_RUNNER_DEFAULT_DISK_QUOTA_MB: "0"
+  SANDBOX_RUNNER_ENABLE_CGROUPS: "true"
+
+---
+# Source: n8n-sandbox/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: n8n-sandbox-runner-prune
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-runner-prune
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+data:
+  prune-runner-images.sh: |-
+    #!/usr/bin/env bash
+    set -eo pipefail
+    
+    echo "Discovering active n8n runner pods in namespace ${NAMESPACE:-n8n-sandbox}..."
+    RUNNERS=$(kubectl get pods -n "${NAMESPACE:-n8n-sandbox}" -l app.kubernetes.io/name=n8n-sandbox,app.kubernetes.io/component=privileged-runner -o jsonpath='{.items[*].metadata.name}')
+    
+    if [ -z "$RUNNERS" ]; then
+      echo "No n8n runner pods found."
+      exit 0
+    fi
+    
+    for POD in $RUNNERS; do
+      echo "Pruning unused docker images on $POD (runner)..."
+      kubectl exec -n "${NAMESPACE:-n8n-sandbox}" "$POD" -c runner -- docker image prune -a -f || {
+        echo "Warning: Failed to prune images on $POD, continuing..."
+      }
+    done
+    
+    echo "Runner image prune sweep completed successfully."
+    
+
+---
+# Source: n8n-sandbox/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: n8n-sandbox-runner-prune
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-runner-prune
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+
+---
+# Source: n8n-sandbox/templates/role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: n8n-sandbox-runner-prune
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-runner-prune
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: n8n-sandbox-runner-prune
+    namespace: n8n-sandbox
+roleRef:
+  kind: Role
+  name: n8n-sandbox-runner-prune
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/api-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: n8n-sandbox-api
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 9090
+      targetPort: grpc
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/runner-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: n8n-sandbox-privileged-runner
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/component: privileged-runner
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: control-grpc
+      port: 9091
+      targetPort: control-grpc
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/api-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: n8n-sandbox-api
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: n8n-sandbox
+        app.kubernetes.io/instance: n8n-sandbox
+        app.kubernetes.io/component: api
+    spec:
+      securityContext:
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 101
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: "n8nio/n8n-sandbox-service-api:1.18.0"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 9090
+          envFrom:
+            - configMapRef:
+                name: n8n-sandbox-api-config
+          env:
+            - name: SANDBOX_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: api-keys
+            # optional: the Secret may predate provisioner keys; the API treats
+            # an unset variable as "no provisioner keys".
+            - name: SANDBOX_API_PROVISIONER_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: provisioner-api-keys
+                  optional: true
+            - name: SANDBOX_API_SCALER_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: scaler-api-keys
+                  optional: true
+            - name: SANDBOX_API_RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: runner-registration-token
+            - name: SANDBOX_API_RUNNER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: runner-api-key
+            - name: SANDBOX_API_GRPC_TLS_CERT_FILE
+              value: "/tls/api-registration/tls.crt"
+            - name: SANDBOX_API_GRPC_TLS_KEY_FILE
+              value: "/tls/api-registration/tls.key"
+            - name: SANDBOX_API_GRPC_TLS_CLIENT_CA_FILE
+              value: "/tls/api-registration/ca.crt"
+            - name: SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_CA_FILE
+              value: "/tls/api-control-client/ca.crt"
+            - name: SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_CERT_FILE
+              value: "/tls/api-control-client/tls.crt"
+            - name: SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_KEY_FILE
+              value: "/tls/api-control-client/tls.key"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: api-registration-tls
+              mountPath: "/tls/api-registration"
+              readOnly: true
+            - name: api-control-client-tls
+              mountPath: "/tls/api-control-client"
+              readOnly: true
+            - name: api-data
+              mountPath: "/tmp/sandbox-api"
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+      volumes:
+        - name: api-registration-tls
+          secret:
+            secretName: n8n-sandbox-api-registration-tls
+        - name: api-control-client-tls
+          secret:
+            secretName: n8n-sandbox-api-control-client-tls
+        - name: api-data
+          emptyDir: {}
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/runner-statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: n8n-sandbox-privileged-runner
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  serviceName: n8n-sandbox-privileged-runner
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: privileged-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: n8n-sandbox
+        app.kubernetes.io/instance: n8n-sandbox
+        app.kubernetes.io/component: privileged-runner
+    spec:
+      containers:
+        - name: runner
+          image: "n8nio/n8n-sandbox-service-runner-dind:1.18.0"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: control-grpc
+              containerPort: 9091
+          envFrom:
+            - configMapRef:
+                name: n8n-sandbox-privileged-runner-config
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: SANDBOX_RUNNER_ID
+              value: "$(POD_NAME)"
+            - name: SANDBOX_RUNNER_API_GRPC_ADDR
+              value: "n8n-sandbox-api:9090"
+            - name: SANDBOX_RUNNER_HTTP_BASE_URL
+              value: "https://$(POD_NAME).n8n-sandbox-privileged-runner.$(POD_NAMESPACE).svc.cluster.local:8080"
+            - name: SANDBOX_RUNNER_CONTROL_GRPC_ADVERTISE_ADDR
+              value: "$(POD_NAME).n8n-sandbox-privileged-runner.$(POD_NAMESPACE).svc.cluster.local:9091"
+            - name: SANDBOX_RUNNER_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: runner-api-keys
+            - name: SANDBOX_RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: n8n-sandbox-auth
+                  key: runner-registration-token
+            - name: SANDBOX_RUNNER_REGISTRATION_GRPC_CA_FILE
+              value: "/tls/runner-registration/ca.crt"
+            - name: SANDBOX_RUNNER_REGISTRATION_GRPC_CERT_FILE
+              value: "/tls/runner-registration/tls.crt"
+            - name: SANDBOX_RUNNER_REGISTRATION_GRPC_KEY_FILE
+              value: "/tls/runner-registration/tls.key"
+            - name: SANDBOX_RUNNER_CONTROL_GRPC_TLS_CERT_FILE
+              value: "/tls/runner-control/tls.crt"
+            - name: SANDBOX_RUNNER_CONTROL_GRPC_TLS_KEY_FILE
+              value: "/tls/runner-control/tls.key"
+            - name: SANDBOX_RUNNER_CONTROL_GRPC_TLS_CLIENT_CA_FILE
+              value: "/tls/runner-control/ca.crt"
+          # scheme: HTTPS because the listener serves TLS. The kubelet cannot
+          # present a client certificate, which is why the runner negotiates
+          # with VerifyClientCertIfGiven and exempts these paths from auth.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+              scheme: HTTPS
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: runner-registration-tls
+              mountPath: "/tls/runner-registration"
+              readOnly: true
+            - name: runner-control-tls
+              mountPath: "/tls/runner-control"
+              readOnly: true
+            - name: docker-data
+              mountPath: "/var/lib/docker"
+          resources:
+            requests:
+              cpu: 15m
+              memory: 60Mi
+      volumes:
+        - name: runner-registration-tls
+          secret:
+            secretName: n8n-sandbox-runner-registration-tls
+        - name: runner-control-tls
+          secret:
+            secretName: n8n-sandbox-runner-control-tls
+      topologySpreadConstraints:
+        -
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: n8n-sandbox
+              app.kubernetes.io/instance: n8n-sandbox
+              app.kubernetes.io/component: privileged-runner
+  volumeClaimTemplates:
+    - metadata:
+        name: docker-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: "ceph-block"
+        resources:
+          requests:
+            storage: "20Gi"
+
+---
+# Source: n8n-sandbox/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: n8n-sandbox-runner-prune
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-runner-prune
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  schedule: "0 0 * * 0"
+  timeZone: America/Chicago
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: n8n-sandbox-runner-prune
+        spec:
+          restartPolicy: Never
+          serviceAccountName: n8n-sandbox-runner-prune
+          automountServiceAccountToken: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: n8n-sandbox-runner-prune
+                defaultMode: 0755
+          containers:
+            - name: prune
+              image: alpine/k8s:1.37.2@sha256:dcb7185e112a453aa72f426754849a97357727ef8f40168fb208c8cf59952042
+              command:
+                - /bin/bash
+                - /scripts/prune-runner-images.sh
+              env:
+                - name: NAMESPACE
+                  value: "n8n-sandbox"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 30Mi
+                limits:
+                  memory: 100Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/prune-runner-images.sh
+                  subPath: prune-runner-images.sh
+                  readOnly: true
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/cert-manager.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: n8n-sandbox-api-registration
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  secretName: n8n-sandbox-api-registration-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    rotationPolicy: "Always"
+  usages:
+    - server auth
+  dnsNames:
+    - n8n-sandbox-api
+    - n8n-sandbox-api.n8n-sandbox
+    - n8n-sandbox-api.n8n-sandbox.svc
+    - n8n-sandbox-api.n8n-sandbox.svc.cluster.local
+  issuerRef:
+    name: "n8n-sandbox-ca-issuer"
+    kind: "Issuer"
+    group: "cert-manager.io"
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/cert-manager.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: n8n-sandbox-api-control-client
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  secretName: n8n-sandbox-api-control-client-tls
+  duration: 2160h
+  renewBefore: 360h
+  commonName: n8n-sandbox-api-control-client
+  privateKey:
+    rotationPolicy: "Always"
+  usages:
+    - client auth
+  issuerRef:
+    name: "n8n-sandbox-ca-issuer"
+    kind: "Issuer"
+    group: "cert-manager.io"
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/cert-manager.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: n8n-sandbox-privileged-runner-registration-client
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  secretName: n8n-sandbox-runner-registration-tls
+  duration: 2160h
+  renewBefore: 360h
+  commonName: n8n-sandbox-privileged-runner-registration-client
+  privateKey:
+    rotationPolicy: "Always"
+  usages:
+    - client auth
+  issuerRef:
+    name: "n8n-sandbox-ca-issuer"
+    kind: "Issuer"
+    group: "cert-manager.io"
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/cert-manager.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: n8n-sandbox-privileged-runner-control-server
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  secretName: n8n-sandbox-runner-control-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    rotationPolicy: "Always"
+  usages:
+    - server auth
+  dnsNames:
+    - n8n-sandbox-privileged-runner
+    - n8n-sandbox-privileged-runner.n8n-sandbox
+    - n8n-sandbox-privileged-runner.n8n-sandbox.svc
+    - n8n-sandbox-privileged-runner.n8n-sandbox.svc.cluster.local
+    - "*.n8n-sandbox-privileged-runner.n8n-sandbox.svc.cluster.local"
+  issuerRef:
+    name: "n8n-sandbox-ca-issuer"
+    kind: "Issuer"
+    group: "cert-manager.io"
+
+---
+# Source: n8n-sandbox/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: n8n-sandbox-ca
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-ca
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  isCA: true
+  commonName: n8n-sandbox-ca
+  secretName: n8n-sandbox-ca-key-pair
+  issuerRef:
+    name: n8n-sandbox-bootstrap-issuer
+    kind: Issuer
+    group: cert-manager.io
+
+---
+# Source: n8n-sandbox/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: n8n-sandbox-auth
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-auth
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: api-keys
+      remoteRef:
+        key: /cl01tl/n8n/sandbox
+        property: api-key
+    - secretKey: runner-registration-token
+      remoteRef:
+        key: /cl01tl/n8n/sandbox
+        property: runner-registration-token
+    - secretKey: runner-api-key
+      remoteRef:
+        key: /cl01tl/n8n/sandbox
+        property: runner-api-key
+    - secretKey: runner-api-keys
+      remoteRef:
+        key: /cl01tl/n8n/sandbox
+        property: runner-api-key
+
+---
+# Source: n8n-sandbox/templates/issuer.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: n8n-sandbox-bootstrap-issuer
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-bootstrap-issuer
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  selfSigned: {}
+
+
+---
+# Source: n8n-sandbox/templates/issuer.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: n8n-sandbox-ca-issuer
+  namespace: n8n-sandbox
+  labels:
+    app.kubernetes.io/name: n8n-sandbox-ca-issuer
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  ca:
+    secretName: n8n-sandbox-ca-key-pair
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: n8n-sandbox-api
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: api
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: "/metrics"
+      scheme: "http"
+      interval: "30s"
+
+---
+# Source: n8n-sandbox/charts/n8n-sandbox/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: n8n-sandbox-privileged-runner
+  labels:
+    helm.sh/chart: n8n-sandbox-0.19.3
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/version: "1.18.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: privileged-runner
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: n8n-sandbox
+      app.kubernetes.io/instance: n8n-sandbox
+      app.kubernetes.io/component: privileged-runner
+  endpoints:
+    - port: http
+      path: "/metrics"
+      scheme: "https"
+      # Verify against the CA that signs the runner certificate. serverName
+      # pins the Service DNS name because targets are scraped by pod IP, which
+      # is not a SAN.
+      tlsConfig:
+        ca:
+          secret:
+            name: "n8n-sandbox-runner-control-tls"
+            key: "ca.crt"
+        serverName: "n8n-sandbox-privileged-runner.n8n-sandbox.svc.cluster.local"
+      interval: "30s"
+
+---
+# Source: n8n-sandbox/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: n8n-sandbox
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: n8n-sandbox
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "n8n-sandbox"
+            - name: namespace
+              value: "n8n-sandbox"
+            - name: argocdApp
+              value: "n8n-sandbox"
+
+---
+# Source: n8n-sandbox/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: n8n-sandbox
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: n8n-sandbox
+    app.kubernetes.io/instance: n8n-sandbox
+    app.kubernetes.io/part-of: n8n-sandbox
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/n8n-sandbox

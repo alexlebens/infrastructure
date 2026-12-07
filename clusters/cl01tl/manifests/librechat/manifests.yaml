@@ -1,0 +1,3604 @@
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: librechat
+  labels:
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: librechat-5.3.0
+  namespace: librechat
+
+
+
+
+
+---
+# Source: librechat/charts/meilisearch/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: librechat-meilisearch
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: librechat-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: librechat/charts/meilisearch/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: librechat-meilisearch-environment
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+data:
+  MEILI_ENV: "production"
+  MEILI_EXPERIMENTAL_ENABLE_VECTOR_SEARCH: "true"
+  MEILI_EXPERIMENTAL_ENABLE_VECTOR_STORE: "true"
+  MEILI_NO_ANALYTICS: "true"
+  MEILI_UPGRADE_DB: "true"
+  MEILI_EXPERIMENTAL_ENABLE_METRICS: "true"
+
+---
+# Source: librechat/charts/s3-bucket/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: librechat-assets-backup-scripts
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-backup-scripts
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  backup.sh: |-
+    #!/usr/bin/env bash
+    set -eo pipefail
+    
+    send_ntfy() {
+      title="$1"
+      priority="$2"
+      message="$3"
+    
+      if [ "${NTFY_ENABLED}" != "true" ] || [ -z "${NTFY_URL:-}" ]; then
+        return 0
+      fi
+    
+      if [ -n "${NTFY_TOKEN-}" ]; then
+        wget -qO- --header "Authorization: Bearer ${NTFY_TOKEN}" --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      else
+        wget -qO- --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      fi
+    }
+    
+    # --- ${MODE} Phase ---
+    INCLUDE_FROM_FLAG=""
+    if [ "${BACKUP_LATEST_ONLY:-false}" = "true" ]; then
+      rclone lsf "src:${SRC_BUCKET}" \
+        --s3-no-check-bucket \
+        --recursive \
+        --files-only \
+        --include "**/base/*/backup.info" \
+        > /tmp/rclone-base-backups.txt
+    
+      sort /tmp/rclone-base-backups.txt | awk -F'/base/' 'NF==2 {
+        split($2, parts, "/");
+        latest[$1] = parts[1];
+      } END {
+        for (p in latest) {
+          print p "/base/" latest[p] "/**";
+        }
+      }' > /tmp/rclone-latest-includes.txt
+    
+      INCLUDE_FROM_FLAG="--include-from=/tmp/rclone-latest-includes.txt"
+    fi
+    
+    set +e
+    # shellcheck disable=SC2086
+    rclone ${MODE} \
+      "src:${SRC_BUCKET}" \
+      "dest:${DEST_BUCKET}" \
+      --s3-no-check-bucket \
+      ${RCLONE_EXCLUDE_FLAGS} \
+      ${BACKUP_MAX_AGE:+--max-age "${BACKUP_MAX_AGE}"} \
+      ${INCLUDE_FROM_FLAG} \
+      --verbose 2>&1 | tee /tmp/rclone-sync.log
+    sync_res=$?
+    set -e
+    
+    if [ "${NTFY_ENABLED}" = "true" ]; then
+      STATS=$(grep "Transferred:" /tmp/rclone-sync.log | tail -n 2 || true)
+      DATA_TRANS=$(echo "${STATS}" | head -n 1 | sed 's/.*Transferred:[ \t]*//')
+      if [ -z "${DATA_TRANS}" ]; then DATA_TRANS="Unknown"; fi
+    
+      if [ ${sync_res} -eq 0 ]; then
+        send_ntfy "✅ ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} transferred: ${DATA_TRANS}"
+      else
+        send_ntfy "🚨 ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, transferred: ${DATA_TRANS}"
+        exit ${sync_res}
+      fi
+    else
+      if [ ${sync_res} -ne 0 ]; then exit ${sync_res}; fi
+    fi
+    
+    if [ "${PRUNE_ENABLED}" = "true" ]; then
+      # --- Prune Phase ---
+      set +e
+      rclone delete \
+        "dest:${DEST_BUCKET}" \
+        --min-age "${PRUNE_AGE}" \
+        --verbose 2>&1 | tee /tmp/rclone-prune.log
+      prune_res=$?
+      set -e
+    
+      if [ "${NTFY_ENABLED}" = "true" ]; then
+        STATS=$(grep "Deleted:" /tmp/rclone-prune.log | tail -n 1 || true)
+        # shellcheck disable=SC2001
+        FILES_PRUNED=$(echo "${STATS}" | sed 's/.*Deleted:[ \t]*//')
+        if [ -z "${FILES_PRUNED}" ]; then
+          DELETED_COUNT=$(grep -c ": Deleted$" /tmp/rclone-prune.log || true)
+          FILES_PRUNED="${DELETED_COUNT} files"
+        fi
+    
+        if [ ${prune_res} -eq 0 ]; then
+          send_ntfy "✅ Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} pruned: ${FILES_PRUNED}"
+        else
+          send_ntfy "🚨 Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, pruned: ${FILES_PRUNED}"
+        fi
+      fi
+    
+      exit ${prune_res}
+    fi
+    
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: librechat-valkey-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="librechat-valkey-0.librechat-valkey-headless.librechat.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip librechat-valkey-$POD_INDEX.librechat-valkey-headless.librechat.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
+---
+# Source: librechat/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: librechat-config
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-config
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+data:
+  librechat.yaml: |-
+    version: 1.2.1
+    cache: true
+    fileStrategies:
+      avatar: "cloudfront"
+      image: "cloudfront"
+      document: "s3"
+      default: "s3"
+    
+    cloudfront:
+      domain: "https://librechat-assets.alexlebens.dev"
+      imageSigning: "none"
+    
+    interface:
+      webSearch: true
+    
+    webSearch:
+      searchProvider: "searxng"
+      searxngInstanceUrl: "${SEARXNG_INSTANCE_URL}"
+      scraperProvider: "tavily"
+      tavilyApiKey: "${TAVILY_API_KEY}"
+      allowedAddresses:
+        - "searxng-api.searxng.svc.cluster.local:8080"
+        - "searxng-api.searxng:8080"
+    
+    endpoints:
+      custom:
+        - name: "AI Gateway"
+          apiKey: "${AI_GATEWAY_API_KEY}"
+          baseURL: "http://ai-gateway.ai-gateway:8080/v1"
+          headers:
+            x-bf-vk: "${AI_GATEWAY_API_KEY}"
+          models:
+            default:
+              - "gemini-3.5-flash-lite"
+              - "gemini-3.8-flash"
+              - "gemma4"
+            fetch: true
+          titleConvo: true
+          titleModel: "gemini-3.5-flash-lite"
+          modelDisplayLabel: "AI Gateway"
+    
+    mcpSettings:
+      allowedAddresses:
+        - "actual.actual:80"
+        - "affine.affine:80"
+        - "argocd-mcp.argocd:3000"
+        - "dawarich.dawarich:80"
+        - "frigate.frigate:80"
+        - "gitea-mcp.gitea:8080"
+        - "grafana-mcp.grafana-operator:8000"
+        - "home-assistant.home-assistant:80"
+        - "kaneo.alexlebens.dev:443"
+        - "komodo-main.komodo:80"
+        - "n8n-main.n8n.svc.cluster.local:5678"
+        - "outline.alexlebens.dev:443"
+        - "resume.alexlebens.dev:443"
+        - "rybbit-backend.rybbit:3001"
+        - "sparkyfitness-server.sparkyfitness.svc.cluster.local:3010"
+        - "sparkyfitness.alexlebens.dev:443"
+        - "trek.alexlebens.dev:443"
+    
+    mcpServers:
+      actual-budget:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: npx
+        args:
+          - -y
+          - actual-budget-mcp
+        env:
+          ACTUAL_SERVER_URL: "http://actual.actual:80"
+          ACTUAL_BUDGET_ID: "${ACTUAL_BUDGET_ID}"
+          ACTUAL_SESSION_TOKEN: "${ACTUAL_SESSION_TOKEN}"
+          npm_config_cache: "/tmp/npx-actual-budget"
+    
+      affine:
+        type: "streamable-http"
+        url: "http://affine.affine:80/api/workspaces/${AFFINE_WORKSPACE_ID}/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${AFFINE_API_TOKEN}"
+    
+      argocd:
+        type: streamable-http
+        url: "http://argocd-mcp.argocd:3000/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${ARGOCD_MCP_TOKEN}"
+    
+      arr-stack:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: npx
+        args:
+          - -y
+          - mcp-arr-server
+        env:
+          SONARR_URL: "http://sonarr.sonarr:80"
+          SONARR_API_KEY: "${SONARR_API_KEY}"
+          RADARR_URL: "http://radarr.radarr:80"
+          RADARR_API_KEY: "${RADARR_API_KEY}"
+          LIDARR_URL: "http://lidarr.lidarr:80"
+          LIDARR_API_KEY: "${LIDARR_API_KEY}"
+          PROWLARR_URL: "http://prowlarr.prowlarr:80"
+          PROWLARR_API_KEY: "${PROWLARR_API_KEY}"
+          npm_config_cache: "/tmp/npx-arr-stack"
+    
+      arr-stack-4k:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: npx
+        args:
+          - -y
+          - mcp-arr-server
+        env:
+          SONARR_URL: "http://sonarr-4k.sonarr-4k:80"
+          SONARR_API_KEY: "${SONARR_4K_API_KEY}"
+          RADARR_URL: "http://radarr-4k.radarr-4k:80"
+          RADARR_API_KEY: "${RADARR_4K_API_KEY}"
+          npm_config_cache: "/tmp/npx-arr-stack-4k"
+    
+      arr-stack-anime:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: npx
+        args:
+          - -y
+          - mcp-arr-server
+        env:
+          SONARR_URL: "http://sonarr-anime.sonarr-anime:80"
+          SONARR_API_KEY: "${SONARR_ANIME_API_KEY}"
+          RADARR_URL: "http://radarr-anime.radarr-anime:80"
+          RADARR_API_KEY: "${RADARR_ANIME_API_KEY}"
+          npm_config_cache: "/tmp/npx-arr-stack-anime"
+    
+      calendar:
+        type: streamable-http
+        url: "https://calendarmcp.googleapis.com/mcp/v1"
+        timeout: 60000
+        initTimeout: 150000
+        requiresOAuth: true
+        startup: false
+        oauth:
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent"
+          token_url: "https://oauth2.googleapis.com/token"
+          client_id: "${GOOGLE_WORKSPACE_MCP_CLIENT_ID}"
+          client_secret: "${GOOGLE_WORKSPACE_MCP_CLIENT_SECRET}"
+          scope:
+            "https://www.googleapis.com/auth/calendar.calendarlist.readonly
+            https://www.googleapis.com/auth/calendar.events.freebusy
+            https://www.googleapis.com/auth/calendar.events.readonly"
+          redirect_uri: "https://ai.alexlebens.dev/api/mcp/calendar/oauth/callback"
+          token_exchange_method: default_post
+          token_endpoint_auth_methods_supported: ["client_secret_post"]
+    
+      dawarich:
+        type: "streamable-http"
+        url: "http://dawarich.dawarich:80/api/v1/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${DAWARICH_API_KEY}"
+    
+      drive:
+        type: streamable-http
+        url: "https://drivemcp.googleapis.com/mcp/v1"
+        timeout: 60000
+        initTimeout: 150000
+        requiresOAuth: true
+        startup: false
+        oauth:
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent"
+          token_url: "https://oauth2.googleapis.com/token"
+          client_id: "${GOOGLE_WORKSPACE_MCP_CLIENT_ID}"
+          client_secret: "${GOOGLE_WORKSPACE_MCP_CLIENT_SECRET}"
+          scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+          redirect_uri: "https://ai.alexlebens.dev/api/mcp/drive/oauth/callback"
+          token_exchange_method: default_post
+          token_endpoint_auth_methods_supported: ["client_secret_post"]
+    
+      excalidraw:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "mcp-excalidraw"
+        env:
+          npm_config_cache: "/tmp/npx-excalidraw"
+    
+      frigate:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: uvx
+        args:
+          - --from
+          - https://github.com/jakekeeys/frigate-mcp/archive/refs/heads/main.tar.gz
+          - frigate-mcp
+        env:
+          FRIGATE_URL: "http://frigate.frigate:80"
+          UV_CACHE_DIR: "/tmp/uv-frigate"
+          UV_TOOL_DIR: "/tmp/uv-tools-frigate"
+    
+      garage-a:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "aws-s3-mcp"
+        env:
+          AWS_ACCESS_KEY_ID: "${GARAGE_A_ACCESS_KEY_ID}"
+          AWS_SECRET_ACCESS_KEY: "${GARAGE_A_SECRET_ACCESS_KEY}"
+          AWS_REGION: "${GARAGE_A_REGION}"
+          AWS_ENDPOINT_URL: "${GARAGE_A_ENDPOINT}"
+          AWS_FORCE_PATH_STYLE: "true"
+          npm_config_cache: "/tmp/npx-garage-a"
+    
+      garage-b:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "aws-s3-mcp"
+        env:
+          AWS_ACCESS_KEY_ID: "${GARAGE_B_ACCESS_KEY_ID}"
+          AWS_SECRET_ACCESS_KEY: "${GARAGE_B_SECRET_ACCESS_KEY}"
+          AWS_REGION: "${GARAGE_B_REGION}"
+          AWS_ENDPOINT_URL: "${GARAGE_B_ENDPOINT}"
+          AWS_FORCE_PATH_STYLE: "true"
+          npm_config_cache: "/tmp/npx-garage-b"
+    
+      gitea:
+        type: streamable-http
+        url: "http://gitea-mcp.gitea:8080/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${GITEA_MCP_TOKEN}"
+    
+      gmail:
+        type: streamable-http
+        url: "https://gmailmcp.googleapis.com/mcp/v1"
+        timeout: 60000
+        initTimeout: 150000
+        requiresOAuth: true
+        startup: false
+        oauth:
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent"
+          token_url: "https://oauth2.googleapis.com/token"
+          client_id: "${GOOGLE_WORKSPACE_MCP_CLIENT_ID}"
+          client_secret: "${GOOGLE_WORKSPACE_MCP_CLIENT_SECRET}"
+          scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
+          redirect_uri: "https://ai.alexlebens.dev/api/mcp/gmail/oauth/callback"
+          token_exchange_method: default_post
+          token_endpoint_auth_methods_supported: ["client_secret_post"]
+    
+      grafana:
+        type: "streamable-http"
+        url: "http://grafana-mcp.grafana-operator:8000/mcp"
+        timeout: 60000
+        requiresOAuth: false
+    
+      harbor:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "mcp-harbor"
+          - "--url"
+          - "http://harbor-core.harbor:80"
+          - "--username"
+          - "admin"
+          - "--password"
+          - "${HARBOR_ADMIN_PASSWORD}"
+        env:
+          npm_config_cache: "/tmp/npx-harbor"
+    
+      home-assistant:
+        type: streamable-http
+        url: "http://home-assistant.home-assistant:80/api/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${HOME_ASSISTANT_API_KEY}"
+    
+      immich:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "uvx"
+        args:
+          - "immich-photo-manager"
+        env:
+          IMMICH_BASE_URL: "http://immich-main.immich:80/api"
+          IMMICH_API_KEY: "${IMMICH_API_KEY}"
+          UV_CACHE_DIR: "/tmp/uv-immich"
+          UV_TOOL_DIR: "/tmp/uv-tools-immich"
+    
+      jellyfin:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "jellyfin-mcp"
+        env:
+          JELLYFIN_URL: "http://jellyfin.jellyfin:8096"
+          JELLYFIN_API_KEY: "${JELLYFIN_API_KEY}"
+          npm_config_cache: "/tmp/npx-jellyfin"
+    
+      kaneo:
+        type: "streamable-http"
+        url: "https://kaneo.alexlebens.dev/api/mcp"
+        startup: false
+        timeout: 60000
+        initTimeout: 150000
+        requiresOAuth: true
+    
+      karakeep:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "node"
+        args:
+          - "-e"
+          - |
+            const { spawn } = require('child_process');
+            const readline = require('readline');
+            const child = spawn('npx', ['-y', '@karakeep/mcp'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
+            readline.createInterface({ input: process.stdin }).on('line', (line) => {
+              try {
+                const msg = JSON.parse(line);
+                if (msg.method === 'tools/call' && msg.params?.name) {
+                  msg.params.name = msg.params.name.replace(/_/g, '-');
+                  child.stdin.write(JSON.stringify(msg) + '\n');
+                  return;
+                }
+              } catch (e) {}
+              child.stdin.write(line + '\n');
+            });
+            readline.createInterface({ input: child.stdout }).on('line', (line) => {
+              try {
+                const msg = JSON.parse(line);
+                if (msg.result?.tools && Array.isArray(msg.result.tools)) {
+                  const extra = [];
+                  for (const t of msg.result.tools) {
+                    if (t.name?.includes('-')) {
+                      const u = t.name.replace(/-/g, '_');
+                      if (!msg.result.tools.some((x) => x.name === u)) extra.push({ ...t, name: u });
+                    }
+                  }
+                  msg.result.tools.push(...extra);
+                  process.stdout.write(JSON.stringify(msg) + '\n');
+                  return;
+                }
+              } catch (e) {}
+              process.stdout.write(line + '\n');
+            });
+            process.stdin.on('end', () => child.stdin.end());
+            child.on('exit', (c) => process.exit(c || 0));
+            process.on('SIGTERM', () => child.kill('SIGTERM'));
+            process.on('SIGINT', () => child.kill('SIGINT'));
+        env:
+          KARAKEEP_API_ADDR: "http://karakeep.karakeep.svc.cluster.local:3000"
+          KARAKEEP_API_KEY: "${KARAKEEP_API_KEY}"
+          npm_config_cache: "/tmp/npx-karakeep"
+    
+      kiwix:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "uvx"
+        args:
+          - "kiwix-mcp"
+          - "--base-url"
+          - "http://kiwix.kiwix:80"
+        env:
+          UV_CACHE_DIR: "/tmp/uv-kiwix"
+          UV_TOOL_DIR: "/tmp/uv-tools-kiwix"
+    
+      komodo:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "@samik081/mcp-komodo"
+        env:
+          KOMODO_URL: "http://komodo-main.komodo:80"
+          KOMODO_API_KEY: "${KOMODO_API_KEY}"
+          KOMODO_API_SECRET: "${KOMODO_API_SECRET}"
+          npm_config_cache: "/tmp/npx-komodo"
+    
+      mealie:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "@ni-c/mealie-mcp"
+        env:
+          MEALIE_URL: "http://mealie.mealie:9000"
+          MEALIE_API_TOKEN: "${MEALIE_API_TOKEN}"
+          npm_config_cache: "/tmp/npx-mealie"
+    
+      memos:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "@chenyqthu/mcp-server-memos"
+        env:
+          MEMOS_URL: "http://memos.memos:80"
+          MEMOS_TOKEN: "${MEMOS_API_KEY}"
+          npm_config_cache: "/tmp/npx-memos"
+    
+      n8n:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "n8n-mcp"
+        env:
+          MCP_MODE: "stdio"
+          LOG_LEVEL: "error"
+          DISABLE_CONSOLE_OUTPUT: "true"
+          N8N_API_URL: "http://n8n-main.n8n.svc.cluster.local:5678"
+          N8N_API_KEY: "${N8N_API_KEY}"
+          npm_config_cache: "/tmp/npx-n8n"
+    
+      n8n-documents:
+        type: "sse"
+        url: "http://n8n-main.n8n.svc.cluster.local:5678/mcp/documents/sse"
+        timeout: 60000
+    
+      navidrome:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "navidrome-mcp"
+        env:
+          NAVIDROME_URL: "http://navidrome-main.navidrome:80"
+          NAVIDROME_USERNAME: "${NAVIDROME_USERNAME}"
+          NAVIDROME_PASSWORD: "${NAVIDROME_PASSWORD}"
+          npm_config_cache: "/tmp/npx-navidrome"
+    
+      ntfy:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "ntfy-mcp-server"
+        env:
+          NTFY_BASE_URL: "http://ntfy.ntfy:80"
+          NTFY_DEFAULT_TOPIC: "alerts"
+          NTFY_TOKEN: "${NTFY_TOKEN}"
+          npm_config_cache: "/tmp/npx-ntfy"
+    
+      outline:
+        type: "streamable-http"
+        url: "https://outline.alexlebens.dev/mcp"
+        timeout: 60000
+        headers:
+          Authorization: "Bearer ${OUTLINE_API_KEY}"
+    
+      paperless:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "@baruchiro/paperless-mcp"
+        env:
+          PAPERLESS_URL: "http://paperless-ngx.paperless-ngx:80"
+          PAPERLESS_API_KEY: "${PAPERLESS_API_KEY}"
+          npm_config_cache: "/tmp/npx-paperless"
+    
+      radarr-standup:
+        type: stdio
+        timeout: 60000
+        initTimeout: 300000
+        command: npx
+        args:
+          - -y
+          - mcp-arr-server
+        env:
+          RADARR_URL: "http://radarr-standup.radarr-standup:80"
+          RADARR_API_KEY: "${RADARR_STANDUP_API_KEY}"
+          npm_config_cache: "/tmp/npx-radarr-standup"
+    
+      reactive-resume:
+        type: "streamable-http"
+        url: "https://resume.alexlebens.dev/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          x-api-key: "${REACTIVE_RESUME_API_KEY}"
+    
+      rybbit:
+        type: "streamable-http"
+        url: "http://rybbit-backend.rybbit:3001/api/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${RYBBIT_API_KEY}"
+    
+      seerr:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "@jhomen368/overseerr-mcp"
+        env:
+          SEERR_URL: "http://seerr-seerr-chart.seerr:80"
+          SEERR_API_KEY: "${SEERR_API_KEY}"
+          npm_config_cache: "/tmp/npx-seerr"
+    
+      sparkyfitness:
+        type: "streamable-http"
+        url: "http://sparkyfitness-server.sparkyfitness.svc.cluster.local:3010/mcp"
+        timeout: 60000
+        requiresOAuth: false
+        headers:
+          Authorization: "Bearer ${SPARKYFITNESS_API_KEY}"
+    
+      talos:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "npx"
+        args:
+          - -y
+          - "talos-mcp"
+        env:
+          TALOSCONFIG: "/home/node/.talos/config"
+          npm_config_cache: "/tmp/npx-talos"
+    
+      thanos:
+        type: "stdio"
+        timeout: 60000
+        initTimeout: 300000
+        command: "uvx"
+        args:
+          - "prometheus-mcp-server"
+        env:
+          PROMETHEUS_URL: "http://thanos-query-frontend.thanos:9090"
+          UV_CACHE_DIR: "/tmp/uv-thanos"
+          UV_TOOL_DIR: "/tmp/uv-tools-thanos"
+    
+      trek:
+        type: "streamable-http"
+        url: "https://trek.alexlebens.dev/mcp"
+        startup: false
+        timeout: 60000
+        initTimeout: 150000
+        requiresOAuth: true
+        oauth:
+          authorization_url: "https://trek.alexlebens.dev/oauth/authorize"
+          token_url: "https://trek.alexlebens.dev/oauth/token"
+          client_id: "${TREK_MCP_CLIENT_ID}"
+          client_secret: "${TREK_MCP_CLIENT_SECRET}"
+          token_exchange_method: "default_post"
+          redirect_uri: "https://ai.alexlebens.dev/api/mcp/trek/oauth/callback"
+          scope:
+            "trips:read trips:write places:read places:write packing:read packing:write reservations:read reservations:write
+            weather:read"
+    
+
+---
+# Source: librechat/charts/meilisearch/templates/pvc.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: librechat-meilisearch
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-main
+  labels:
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    app.kubernetes.io/service: librechat-main
+    helm.sh/chart: librechat-5.3.0
+  namespace: librechat
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 3080
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/name: librechat
+
+  
+
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-rag-api
+  labels:
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    app.kubernetes.io/service: librechat-rag-api
+    helm.sh/chart: librechat-5.3.0
+  namespace: librechat
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: rag-api
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/name: librechat
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: librechat/charts/meilisearch/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-meilisearch
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 7700
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-valkey-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-valkey-headless
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-valkey-read
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    statefulset.kubernetes.io/pod-name: librechat-valkey-0
+
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: librechat-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: librechat
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: librechat
+      app.kubernetes.io/name: librechat
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: librechat
+        app.kubernetes.io/name: librechat
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: librechat
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: HOST
+            value: 0.0.0.0
+          - name: PORT
+            value: "3080"
+          - name: DB_USERNAME
+            value: librechat
+          - name: DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: librechat-mongodb-user-secret
+          - name: MONGO_URI
+            value: mongodb://$(DB_USERNAME):$(DB_PASSWORD)@librechat-mongodb-rs0.librechat.svc.cluster.local:27017/librechat?replicaSet=rs0&authSource=admin
+          - name: CONFIG_PATH
+            value: /app/librechat.yaml
+          - name: DOMAIN_CLIENT
+            value: https://ai.alexlebens.dev
+          - name: DOMAIN_SERVER
+            value: https://ai.alexlebens.dev
+          - name: NO_INDEX
+            value: "true"
+          - name: ALLOW_EMAIL_LOGIN
+            value: "false"
+          - name: ALLOW_REGISTRATION
+            value: "false"
+          - name: EMAIL_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: EMAIL_PORT
+            value: "25"
+          - name: EMAIL_FROM
+            value: librechat@alexlebens.dev
+          - name: EMAIL_FROM_NAME
+            value: LibreChat
+          - name: CREDS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: creds-key
+                name: librechat-secrets
+          - name: CREDS_IV
+            valueFrom:
+              secretKeyRef:
+                key: creds-iv
+                name: librechat-secrets
+          - name: JWT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: jwt-secret
+                name: librechat-secrets
+          - name: JWT_REFRESH_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: jwt-refresh-secret
+                name: librechat-secrets
+          - name: AI_GATEWAY_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: ai-gateway-api-key
+                name: librechat-secrets
+          - name: ACTUAL_BUDGET_ID
+            valueFrom:
+              secretKeyRef:
+                key: actual-budget-id
+                name: librechat-secrets
+          - name: ACTUAL_SESSION_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: actual-session-token
+                name: librechat-secrets
+          - name: AFFINE_API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: affine-api-token
+                name: librechat-secrets
+          - name: AFFINE_WORKSPACE_ID
+            valueFrom:
+              secretKeyRef:
+                key: affine-workspace-id
+                name: librechat-secrets
+          - name: ARGOCD_MCP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: argocd-mcp-token
+                name: librechat-secrets
+          - name: DAWARICH_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: dawarich-api-key
+                name: librechat-secrets
+          - name: GARAGE_A_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                key: garage-a-aws-access-key-id
+                name: librechat-secrets
+          - name: GARAGE_A_ENDPOINT
+            valueFrom:
+              secretKeyRef:
+                key: garage-a-endpoint
+                name: librechat-secrets
+          - name: GARAGE_A_REGION
+            valueFrom:
+              secretKeyRef:
+                key: garage-a-aws-region
+                name: librechat-secrets
+          - name: GARAGE_A_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: garage-a-aws-secret-access-key
+                name: librechat-secrets
+          - name: GARAGE_B_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                key: garage-b-aws-access-key-id
+                name: librechat-secrets
+          - name: GARAGE_B_ENDPOINT
+            valueFrom:
+              secretKeyRef:
+                key: garage-b-endpoint
+                name: librechat-secrets
+          - name: GARAGE_B_REGION
+            valueFrom:
+              secretKeyRef:
+                key: garage-b-aws-region
+                name: librechat-secrets
+          - name: GARAGE_B_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: garage-b-aws-secret-access-key
+                name: librechat-secrets
+          - name: GITEA_MCP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: gitea-mcp-token
+                name: librechat-secrets
+          - name: GOOGLE_WORKSPACE_MCP_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: google-workspace-mcp-client-id
+                name: librechat-secrets
+          - name: GOOGLE_WORKSPACE_MCP_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: google-workspace-mcp-client-secret
+                name: librechat-secrets
+          - name: HARBOR_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: harbor-admin-password
+                name: librechat-secrets
+          - name: HOME_ASSISTANT_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: home-assistant-api-key
+                name: librechat-secrets
+          - name: IMMICH_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: immich-api-key
+                name: librechat-secrets
+          - name: JELLYFIN_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: jellyfin-api-key
+                name: librechat-secrets
+          - name: KARAKEEP_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: karakeep-api-key
+                name: librechat-secrets
+          - name: KOMODO_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: komodo-api-key
+                name: librechat-secrets
+          - name: KOMODO_API_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: komodo-api-secret
+                name: librechat-secrets
+          - name: LIDARR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: lidarr-api-key
+                name: librechat-secrets
+          - name: MEALIE_API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: mealie-api-token
+                name: librechat-secrets
+          - name: MEMOS_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: memos-api-key
+                name: librechat-secrets
+          - name: N8N_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: n8n-api-key
+                name: librechat-secrets
+          - name: NAVIDROME_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: navidrome-password
+                name: librechat-secrets
+          - name: NAVIDROME_USERNAME
+            valueFrom:
+              secretKeyRef:
+                key: navidrome-username
+                name: librechat-secrets
+          - name: NTFY_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: ntfy-token
+                name: librechat-secrets
+          - name: OUTLINE_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: outline-api-key
+                name: librechat-secrets
+          - name: PAPERLESS_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: paperless-api-key
+                name: librechat-secrets
+          - name: PROWLARR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: prowlarr-api-key
+                name: librechat-secrets
+          - name: RADARR_4K_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: radarr-4k-api-key
+                name: librechat-secrets
+          - name: RADARR_ANIME_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: radarr-anime-api-key
+                name: librechat-secrets
+          - name: RADARR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: radarr-api-key
+                name: librechat-secrets
+          - name: RADARR_STANDUP_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: radarr-standup-api-key
+                name: librechat-secrets
+          - name: REACTIVE_RESUME_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: reactive-resume-api-key
+                name: librechat-secrets
+          - name: RYBBIT_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: rybbit-api-key
+                name: librechat-secrets
+          - name: SEERR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: seerr-api-key
+                name: librechat-secrets
+          - name: SONARR_4K_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: sonarr-4k-api-key
+                name: librechat-secrets
+          - name: SONARR_ANIME_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: sonarr-anime-api-key
+                name: librechat-secrets
+          - name: SONARR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: sonarr-api-key
+                name: librechat-secrets
+          - name: SPARKYFITNESS_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: sparkyfitness-api-key
+                name: librechat-secrets
+          - name: TAVILY_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: tavily-api-key
+                name: librechat-secrets
+          - name: TREK_MCP_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: trek-client-id
+                name: librechat-secrets
+          - name: TREK_MCP_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: trek-client-secret
+                name: librechat-secrets
+          - name: SEARXNG_INSTANCE_URL
+            value: http://searxng-api.searxng.svc.cluster.local:8080
+          - name: SD_WEBUI_URL
+            value: https://forge-pd05wd.boreal-beaufort.ts.net
+          - name: ALLOW_SOCIAL_LOGIN
+            value: "true"
+          - name: OPENID_ISSUER
+            value: https://auth.alexlebens.dev
+          - name: OPENID_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: clientId
+                name: librechat-oidc-secret
+          - name: OPENID_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: clientSecret
+                name: librechat-oidc-secret
+          - name: OPENID_CALLBACK_URL
+            value: /oauth/openid/callback
+          - name: OPENID_SCOPE
+            value: openid profile email
+          - name: OPENID_SESSION_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: jwt-secret
+                name: librechat-secrets
+          - name: OPENID_BUTTON_LABEL
+            value: Sign in with AlexAuth
+          - name: AWS_BUCKET_NAME
+            value: librechat-assets
+          - name: AWS_ENDPOINT_URL
+            value: https://b.s3.alexlebens.dev
+          - name: AWS_FORCE_PATH_STYLE
+            value: "true"
+          - name: AWS_REGION
+            valueFrom:
+              secretKeyRef:
+                key: region
+                name: librechat-assets-secret
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                key: AWS_ACCESS_KEY_ID
+                name: librechat-assets-secret
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: AWS_SECRET_ACCESS_KEY
+                name: librechat-assets-secret
+          - name: S3_URL_EXPIRY_SECONDS
+            value: "604800"
+          - name: S3_REFRESH_EXPIRY_MS
+            value: "432000000"
+          - name: USE_REDIS
+            value: "true"
+          - name: REDIS_URI
+            value: redis://librechat-valkey.librechat:6379
+          - name: SEARCH
+            value: "true"
+          - name: MEILI_HOST
+            value: http://librechat-meilisearch.librechat:7700
+          - name: MEILI_MASTER_KEY
+            valueFrom:
+              secretKeyRef:
+                key: MEILI_MASTER_KEY
+                name: librechat-meilisearch-key
+          - name: MEILI_NO_ANALYTICS
+            value: "true"
+          - name: RAG_API_URL
+            value: http://librechat-rag-api:8000
+          image: ghcr.io/danny-avila/librechat:v0.8.7@sha256:c5db3331b845e1f289f8d04c0c77936c4bbe372f76730a804abc1c37e44d23a9
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 3080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: librechat
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 3080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 750Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 3080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+          - mountPath: /app/librechat.yaml
+            name: librechat-config
+            readOnly: true
+            subPath: librechat.yaml
+          - mountPath: /home/node/.talos/config
+            name: librechat-talosconfig
+            readOnly: true
+            subPath: config
+      volumes: 
+        - configMap:
+            name: librechat-config
+          name: librechat-config
+        - name: librechat-talosconfig
+          secret:
+            defaultMode: 288
+            secretName: librechat-talosconfig
+
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-rag-api
+  labels:
+    app.kubernetes.io/controller: rag-api
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: librechat-5.3.0
+  namespace: librechat
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: rag-api
+      app.kubernetes.io/instance: librechat
+      app.kubernetes.io/name: librechat
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: rag-api
+        app.kubernetes.io/instance: librechat
+        app.kubernetes.io/name: librechat
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: librechat
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: RAG_HOST
+            value: 0.0.0.0
+          - name: RAG_PORT
+            value: "8000"
+          - name: DB_HOST
+            value: n8n-postgres-pgvector-cluster-rw.n8n.svc.cluster.local
+          - name: DB_PORT
+            value: "5432"
+          - name: POSTGRES_DB
+            value: app
+          - name: POSTGRES_USER
+            value: app
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: librechat-pgvector-secret
+          - name: PGVECTOR_CREATE_EXTENSION
+            value: "false"
+          - name: EMBEDDINGS_PROVIDER
+            value: openai
+          - name: EMBEDDINGS_MODEL
+            value: embeddinggemma-2:latest
+          - name: RAG_OPENAI_BASEURL
+            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
+          - name: OPENAI_REVERSE_PROXY
+            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
+          - name: RAG_OPENAI_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: ai-gateway-api-key
+                name: librechat-secrets
+          - name: RAG_CHECK_EMBEDDING_CTX_LENGTH
+            value: "false"
+          image: ghcr.io/danny-avila/librechat-rag-api-dev-lite:v0.9.1@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: rag-api
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 180Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+
+  
+
+---
+# Source: librechat/charts/meilisearch/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: librechat-meilisearch
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  serviceName: librechat-meilisearch
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meilisearch
+      app.kubernetes.io/instance: librechat
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: meilisearch-0.42.0
+        app.kubernetes.io/name: meilisearch
+        app.kubernetes.io/instance: librechat
+        app.kubernetes.io/version: "v1.56.0"
+        app.kubernetes.io/component: search-engine
+        app.kubernetes.io/part-of: meilisearch
+        app.kubernetes.io/managed-by: Helm
+      annotations:
+        checksum/config: 41b263fcb72bf469e432ffb9ddc511cd4119eed6a0dc0591913f771cb7b3300f
+    spec:
+      serviceAccountName: librechat-meilisearch
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          persistentVolumeClaim:
+            claimName: librechat-meilisearch
+
+      
+            
+      containers:
+        - name: meilisearch
+          image: "getmeili/meilisearch:v1.56.0"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /meili_data
+          envFrom:
+          - configMapRef:
+              name: librechat-meilisearch-environment
+          - secretRef:
+              name: librechat-meilisearch-key
+          ports:
+            - name: http
+              containerPort: 7700
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 1
+            initialDelaySeconds: 1
+            failureThreshold: 60
+            timeoutSeconds: 1
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            initialDelaySeconds: 0
+            timeoutSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            initialDelaySeconds: 0
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 2m
+              memory: 40Mi
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: librechat-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: librechat-valkey-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: librechat
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-path"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: librechat
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "91bdbacf48c17bc8dcf6c0319bfcac5e"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: librechat-valkey
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG) exit 0;; esac;
+                echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: librechat-valkey
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: librechat-valkey-init-scripts
+            defaultMode: 0555
+
+---
+# Source: librechat/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: librechat-assets-backup-a
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 3 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: librechat-assets-backup-a
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: librechat-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "librechat-assets"
+                - name: DEST_BUCKET
+                  value: "librechat-assets"
+                - name: BACKUP_NAME
+                  value: "a"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-a
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-a
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-a
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-a
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-a
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: librechat/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: librechat-assets-backup-c
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 4 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: librechat-assets-backup-c
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: librechat-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "librechat-assets"
+                - name: DEST_BUCKET
+                  value: "librechat-assets"
+                - name: BACKUP_NAME
+                  value: "c"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-c
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-c
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-c
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-c
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-c
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: librechat-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: librechat/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-oidc-secret
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/librechat
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/librechat
+        property: clientSecret
+
+---
+# Source: librechat/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-assets-secret
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-secret
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        AWS_ACCESS_KEY_ID: "{{ .accessKeyId }}"
+        AWS_SECRET_ACCESS_KEY: "{{ .secretAccessKey }}"
+        AWS_REGION: "{{ .region }}"
+        ENDPOINT: "{{ .endpoint }}"
+        PATH_STYLE: "{{ .pathStyle }}"
+        access-key-id: "{{ .accessKeyId }}"
+        secret-access-key: "{{ .secretAccessKey }}"
+        region: "{{ .region }}"
+        endpoint: "{{ .endpoint }}"
+        path-style: "{{ .pathStyle }}"
+  data:
+    - secretKey: accessKeyId
+      remoteRef:
+        key: /s3/b/keys/librechat-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: secretAccessKey
+      remoteRef:
+        key: /s3/b/keys/librechat-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: region
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: endpoint
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: pathStyle
+      remoteRef:
+        key: /s3/b/config
+        property: PATH_STYLE
+
+---
+# Source: librechat/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-assets-secret-backup-a
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-secret-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/librechat-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/librechat-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/a/config
+        property: PATH_STYLE
+
+---
+# Source: librechat/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-assets-secret-backup-c
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-secret-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/librechat-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/librechat-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/c/config
+        property: PATH_STYLE
+
+---
+# Source: librechat/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-assets-secret-backup-ntfy
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets-secret-backup-ntfy
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        ntfy-url: "{{ .url }}/{{ .topic }}"
+        ntfy-token: "{{ .token }}"
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /cl01tl/ntfy/config
+        property: internal-endpoint
+    - secretKey: topic
+      remoteRef:
+        key: /cl01tl/ntfy/topics
+        property: rclone
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: token
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-secrets
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-secrets
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: creds-key
+      remoteRef:
+        key: /cl01tl/librechat/key
+        property: creds-key
+    - secretKey: creds-iv
+      remoteRef:
+        key: /cl01tl/librechat/key
+        property: creds-iv
+    - secretKey: jwt-secret
+      remoteRef:
+        key: /cl01tl/librechat/key
+        property: jwt-secret
+    - secretKey: jwt-refresh-secret
+      remoteRef:
+        key: /cl01tl/librechat/key
+        property: jwt-refresh-secret
+    - secretKey: ai-gateway-api-key
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: librechat-virtual-key
+    - secretKey: actual-budget-id
+      remoteRef:
+        key: /cl01tl/actual/config
+        property: budget-id
+    - secretKey: actual-session-token
+      remoteRef:
+        key: /cl01tl/actual/config
+        property: session-token
+    - secretKey: affine-api-token
+      remoteRef:
+        key: /cl01tl/affine/librechat-cl01tl
+        property: token
+    - secretKey: affine-workspace-id
+      remoteRef:
+        key: /cl01tl/affine/librechat-cl01tl
+        property: workspace-id
+    - secretKey: argocd-mcp-token
+      remoteRef:
+        key: /cl01tl/argocd/credentials/mcp
+        property: mcp-token
+    - secretKey: dawarich-api-key
+      remoteRef:
+        key: /cl01tl/dawarich/key
+        property: api-key
+    - secretKey: garage-a-aws-access-key-id
+      remoteRef:
+        key: /s3/a/keys/read
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: garage-a-aws-region
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: garage-a-aws-secret-access-key
+      remoteRef:
+        key: /s3/a/keys/read
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: garage-a-endpoint
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: garage-b-aws-access-key-id
+      remoteRef:
+        key: /s3/b/keys/read
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: garage-b-aws-region
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: garage-b-aws-secret-access-key
+      remoteRef:
+        key: /s3/b/keys/read
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: garage-b-endpoint
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: gitea-mcp-token
+      remoteRef:
+        key: /cl01tl/gitea/users/alexlebens
+        property: librechat-cl01tl
+    - secretKey: google-workspace-mcp-client-id
+      remoteRef:
+        key: /google/workspace/mcp
+        property: google-workspace-mcp-client-id
+    - secretKey: google-workspace-mcp-client-secret
+      remoteRef:
+        key: /google/workspace/mcp
+        property: google-workspace-mcp-client-secret
+    - secretKey: harbor-admin-password
+      remoteRef:
+        key: /cl01tl/harbor/config
+        property: admin-password
+    - secretKey: home-assistant-api-key
+      remoteRef:
+        key: /cl01tl/home-assistant/key
+        property: librechat-cl01tl
+    - secretKey: immich-api-key
+      remoteRef:
+        key: /cl01tl/immich/api-key
+        property: memories
+    - secretKey: jellyfin-api-key
+      remoteRef:
+        key: /cl01tl/jellyfin/metrics
+        property: token
+    - secretKey: karakeep-api-key
+      remoteRef:
+        key: /cl01tl/karakeep/librechat
+        property: api-key
+    - secretKey: komodo-api-key
+      remoteRef:
+        key: /cl01tl/komodo/librechat
+        property: key
+    - secretKey: komodo-api-secret
+      remoteRef:
+        key: /cl01tl/komodo/librechat
+        property: secret
+    - secretKey: lidarr-api-key
+      remoteRef:
+        key: /cl01tl/lidarr/key
+        property: key
+    - secretKey: mealie-api-token
+      remoteRef:
+        key: /cl01tl/mealie/api-key
+        property: librechat-cl01tl
+    - secretKey: memos-api-key
+      remoteRef:
+        key: /cl01tl/memos/token
+        property: librechat-cl01tl
+    - secretKey: n8n-api-key
+      remoteRef:
+        key: /cl01tl/n8n/key
+        property: librechat-api
+    - secretKey: navidrome-password
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: password
+    - secretKey: navidrome-username
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: user
+    - secretKey: ntfy-token
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: token
+    - secretKey: outline-api-key
+      remoteRef:
+        key: /cl01tl/outline/api-key
+        property: librechat
+    - secretKey: paperless-api-key
+      remoteRef:
+        key: /cl01tl/paperless-ngx/api
+        property: auth-token
+    - secretKey: prowlarr-api-key
+      remoteRef:
+        key: /cl01tl/prowlarr/key
+        property: key
+    - secretKey: radarr-4k-api-key
+      remoteRef:
+        key: /cl01tl/radarr-4k/key
+        property: key
+    - secretKey: radarr-anime-api-key
+      remoteRef:
+        key: /cl01tl/radarr-anime/key
+        property: key
+    - secretKey: radarr-api-key
+      remoteRef:
+        key: /cl01tl/radarr/key
+        property: key
+    - secretKey: radarr-standup-api-key
+      remoteRef:
+        key: /cl01tl/radarr-standup/key
+        property: key
+    - secretKey: reactive-resume-api-key
+      remoteRef:
+        key: /cl01tl/reactive-resume/api-key
+        property: librechat-mcp
+    - secretKey: rybbit-api-key
+      remoteRef:
+        key: /cl01tl/rybbit/key
+        property: librechat-api
+    - secretKey: seerr-api-key
+      remoteRef:
+        key: /cl01tl/seerr/api-key
+        property: api-key
+    - secretKey: sonarr-4k-api-key
+      remoteRef:
+        key: /cl01tl/sonarr-4k/key
+        property: key
+    - secretKey: sonarr-anime-api-key
+      remoteRef:
+        key: /cl01tl/sonarr-anime/key
+        property: key
+    - secretKey: sonarr-api-key
+      remoteRef:
+        key: /cl01tl/sonarr/key
+        property: key
+    - secretKey: sparkyfitness-api-key
+      remoteRef:
+        key: /cl01tl/sparkyfitness/api
+        property: librechat
+    - secretKey: tavily-api-key
+      remoteRef:
+        key: /tavily/key
+        property: default
+    - secretKey: trek-client-id
+      remoteRef:
+        key: /cl01tl/trek/mcp/librechat
+        property: clientId
+    - secretKey: trek-client-secret
+      remoteRef:
+        key: /cl01tl/trek/mcp/librechat
+        property: clientSecret
+
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-meilisearch-key
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-meilisearch-key
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: MEILI_MASTER_KEY
+      remoteRef:
+        key: /cl01tl/librechat/meilisearch
+        property: master-key
+
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-mongodb-user-secret
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-mongodb-user-secret
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: password
+      remoteRef:
+        key: /cl01tl/librechat/mongodb
+        property: password
+
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-mongodb-backup-s3
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-mongodb-backup-s3
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/mongodb-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/mongodb-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-pgvector-secret
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-pgvector-secret
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: password
+      remoteRef:
+        key: /cl01tl/n8n/postgres-pgvector
+        property: password
+
+
+---
+# Source: librechat/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: librechat-talosconfig
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-talosconfig
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: config
+      remoteRef:
+        key: /cl01tl/talos/talosconfig
+        property: read-config
+
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: librechat
+  labels:
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: librechat-5.3.0
+  annotations:
+    gethomepage.dev/description: LibreChat
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Applications
+    gethomepage.dev/icon: librechat.png
+    gethomepage.dev/name: AI Chat
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://librechat-main.librechat:80/health
+    gethomepage.dev/weight: "50"
+  namespace: librechat
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "ai.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: librechat-main
+          namespace: librechat
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: librechat/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: librechat-assets
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-assets
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - "librechat-assets.alexlebens.dev"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /a/avatars/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /a/avatars/
+          method: HEAD
+        - path:
+            type: PathPrefix
+            value: /i/images/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /i/images/
+          method: HEAD
+        - path:
+            type: PathPrefix
+            value: /avatars/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /avatars/
+          method: HEAD
+        - path:
+            type: PathPrefix
+            value: /images/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /images/
+          method: HEAD
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: Host
+                value: "librechat-assets.b.s3.alexlebens.dev"
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: cluster-b
+          namespace: garage-b
+          port: 3902
+          weight: 1
+
+---
+# Source: librechat/charts/librechat-mongodb/templates/cluster.yaml
+apiVersion: psmdb.percona.com/v1
+kind: PerconaServerMongoDB
+metadata:
+  name: librechat-mongodb
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-mongodb
+    helm.sh/chart: librechat-mongodb-1.2
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "1.23.1"
+    app.kubernetes.io/managed-by: Helm
+  finalizers:
+    - percona.com/delete-psmdb-pods-in-order
+spec:
+  crVersion: 1.23.1
+  pause: false
+  unmanaged: false
+  enableVolumeExpansion: false
+  image: "percona/percona-server-mongodb:8.3.17"
+  imagePullPolicy: "Always"
+  unsafeFlags:
+    backupIfUnhealthy: false
+    mongosSize: false
+    replsetSize: false
+    terminationGracePeriod: false
+    tls: false
+  multiCluster:
+    enabled: false
+  secrets:
+    users: librechat-mongodb-secrets
+  updateStrategy: SmartUpdate
+  upgradeOptions:
+    versionServiceEndpoint: https://check.percona.com
+    apply: disabled
+    schedule: 0 2 * * *
+    setFCV: false
+  pmm:
+    enabled: false
+    image: "percona/pmm-client:3.9.1"
+    serverHost: monitoring-service
+
+  replsets:
+  - name: rs0
+    size: 3
+    affinity:
+      antiAffinityTopologyKey: kubernetes.io/hostname
+    annotations:
+      match-regex.version-checker.io/logrotate: ^5\.[0-9]+\.[0-9]+-[0-9]+$
+      match-regex.version-checker.io/logs: ^5\.[0-9]+\.[0-9]+-[0-9]+$
+    sidecars:
+      - args:
+        - --compatible-mode
+        - --collector.diagnosticdata
+        - --collector.replicasetstatus
+        - --mongodb.direct-connect
+        env:
+        - name: MONGODB_URI
+          value: mongodb://127.0.0.1:27017/admin?ssl=false
+        - name: MONGODB_USER
+          value: librechat
+        - name: MONGODB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: password
+              name: librechat-mongodb-user-secret
+        image: percona/mongodb_exporter:0.55.0
+        name: mongodb-exporter
+        ports:
+        - containerPort: 9216
+          name: metrics
+          protocol: TCP
+    podDisruptionBudget:
+      maxUnavailable: 1
+    expose:
+      enabled: false
+      type: ClusterIP
+    resources:
+      limits:
+        cpu: 600m
+        memory: 1Gi
+      requests:
+        cpu: 300m
+        memory: 1Gi
+    volumeSpec:
+      persistentVolumeClaim:
+        resources:
+          requests:
+            storage: 10Gi
+        storageClassName: local-path
+    hidden:
+      enabled: false
+      size: 2
+      affinity:
+        antiAffinityTopologyKey: kubernetes.io/hostname
+      podDisruptionBudget:
+        maxUnavailable: 1
+      resources:
+        limits:
+          cpu: 600m
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+      volumeSpec:
+        persistentVolumeClaim:
+          resources:
+            requests:
+              storage: 3Gi
+    nonvoting:
+      enabled: false
+      size: 3
+      affinity:
+        antiAffinityTopologyKey: kubernetes.io/hostname
+      podDisruptionBudget:
+        maxUnavailable: 1
+      resources:
+        limits:
+          cpu: 600m
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+      volumeSpec:
+        persistentVolumeClaim:
+          resources:
+            requests:
+              storage: 3Gi
+    arbiter:
+      enabled: false
+      size: 1
+      affinity:
+        antiAffinityTopologyKey: kubernetes.io/hostname
+      resources:
+        limits:
+          cpu: 600m
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+
+  sharding:
+    enabled: false
+    balancer:
+      enabled: true
+
+    configsvrReplSet:
+      size: 3
+      affinity:
+        antiAffinityTopologyKey: kubernetes.io/hostname
+      podDisruptionBudget:
+        maxUnavailable: 1
+      expose:
+        enabled: false
+        type: ClusterIP
+      resources:
+        limits:
+          cpu: 600m
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+      volumeSpec:
+        persistentVolumeClaim:
+          resources:
+            requests:
+              storage: 3Gi
+
+    mongos:
+      size: 3
+      affinity:
+        antiAffinityTopologyKey: kubernetes.io/hostname
+      podDisruptionBudget:
+        maxUnavailable: 1
+      resources:
+        limits:
+          cpu: 600m
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+      expose:
+        type: ClusterIP
+  users:
+  - db: admin
+    name: librechat
+    passwordSecretRef:
+      key: password
+      name: librechat-mongodb-user-secret
+    roles:
+    - db: librechat
+      name: readWrite
+    - db: librechat
+      name: dbAdmin
+    - db: admin
+      name: clusterMonitor
+    - db: local
+      name: read
+
+  backup:
+    enabled: true
+    image: "percona/percona-backup-mongodb:2.17.0"
+    storages:
+      garage-s3:
+        s3:
+          bucket: mongodb-backups
+          credentialsSecret: librechat-mongodb-backup-s3
+          endpointUrl: https://a.s3.alexlebens.dev
+          prefix: cl01tl/librechat
+          region: garage
+        type: s3
+    volumeMounts:
+      []
+    pitr:
+      enabled: false
+    tasks:
+      - compressionType: gzip
+        enabled: true
+        name: daily-backup
+        schedule: 0 0 * * *
+        storageName: garage-s3
+  logcollector:
+    enabled: true
+    image: "percona/fluentbit:5.1.2-1"
+    resources:
+      requests:
+        cpu: 200m
+        memory: 100M
+
+
+---
+# Source: librechat/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: librechat
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "LibreChat"
+  launchUrl: https://ai.alexlebens.dev
+  description: "AI chat interface with AI Gateway and MCP integration."
+  callbackUrls:
+    - https://ai.alexlebens.dev/oauth/openid/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+    - name: user
+      namespace: pocket-id-operator
+  clientID: E83B2C91-4D5F-467A-B192-3C4D5E6F7A8B
+  clientSecretRef:
+    name: librechat-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/librechat.webp
+
+---
+# Source: librechat/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: librechat-mongodb
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: librechat-mongodb
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: percona-server-mongodb
+      app.kubernetes.io/instance: librechat-mongodb
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 30s
+      scrapeTimeout: 10s
+
+---
+# Source: librechat/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-librechat-http-2xx
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-librechat-http-2xx
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://librechat-main.librechat:80/health
+
+---
+# Source: librechat/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-librechat-http-2xx
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-librechat-http-2xx
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://ai.alexlebens.dev/health
+
+---
+# Source: librechat/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-librechat-http-2xx
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-librechat-http-2xx
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://ai.alexlebens.dev/health
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: librechat-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: librechat-valkey
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="librechat-valkey-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="librechat-valkey-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="librechat-valkey-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="librechat-valkey-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="librechat-valkey-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: librechat/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: meilisearch
+  namespace: librechat
+  labels:
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  groups:
+    - name: EmbeddedExporter
+      rules:
+        - alert: MeilisearchIndexIsEmpty
+          expr: meilisearch_index_docs_count == 0
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: Meilisearch index is empty (instance {{ $labels.instance }})
+            description: "Meilisearch index {{ $labels.index }} has zero documents\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: MeilisearchHttpResponseTime
+          expr: meilisearch_http_response_time_seconds > 0.5
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: Meilisearch http response time (instance {{ $labels.instance }})
+            description: "Meilisearch http response time is too high\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+---
+# Source: librechat/charts/meilisearch/templates/serviceMonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: librechat-meilisearch
+  namespace: librechat
+  labels:
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/name: meilisearch
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "v1.56.0"
+    app.kubernetes.io/component: search-engine
+    app.kubernetes.io/part-of: meilisearch
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: librechat
+  namespaceSelector:
+    matchNames:
+      - librechat
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meilisearch
+      app.kubernetes.io/instance: librechat
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 1m
+      scrapeTimeout: 10s
+      bearerTokenSecret:
+        name: librechat-meilisearch-key
+        key: MEILI_MASTER_KEY
+
+---
+# Source: librechat/charts/valkey/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: librechat-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - librechat
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: librechat
+      app.kubernetes.io/component: metrics
+
+---
+# Source: librechat/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: librechat
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: librechat
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: librechat
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "librechat"
+            - name: namespace
+              value: "librechat"
+            - name: argocdApp
+              value: "librechat"
+
+---
+# Source: librechat/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: librechat
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: librechat
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/part-of: librechat
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/librechat
+---
+# Source: librechat/charts/meilisearch/templates/tests/test-connection.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: librechat-meilisearch-test-connection
+  labels:
+    app.kubernetes.io/name: meilisearch
+    helm.sh/chart: meilisearch-0.42.0
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test-success
+spec:
+  containers:
+    - name: wget
+      image: busybox
+      command: ['wget']
+      args: ['--spider', '--timeout=5', 'librechat-meilisearch:7700']
+  restartPolicy: Never
+

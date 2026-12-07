@@ -1,0 +1,1181 @@
+---
+# Source: streamystats/charts/streamystats/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: streamystats
+  labels:
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: streamystats
+    helm.sh/chart: streamystats-5.3.0
+  namespace: streamystats
+
+
+
+
+
+---
+# Source: streamystats/charts/streamystats/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: streamystats
+  labels:
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: streamystats
+    app.kubernetes.io/service: streamystats
+    helm.sh/chart: streamystats-5.3.0
+  namespace: streamystats
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 3000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/name: streamystats
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: streamystats/charts/streamystats/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: streamystats
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: streamystats
+    helm.sh/chart: streamystats-5.3.0
+  namespace: streamystats
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: streamystats
+      app.kubernetes.io/name: streamystats
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: streamystats
+        app.kubernetes.io/name: streamystats
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: streamystats
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1001
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: NODE_ENV
+            value: production
+          - name: PORT
+            value: "3005"
+          - name: HOST
+            value: 0.0.0.0
+          - name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                key: uri
+                name: streamystats-postgres-pgvector-cluster-app
+          image: ghcr.io/fredrikburmester/streamystats-job-server:v2.22.3@sha256:9bce17604d1a853044871edf53f8edcecf4e4139c46589c9f43521df37508b13
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 3005
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          name: job-server
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 3005
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 230Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 3005
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: NODE_ENV
+            value: production
+          - name: PORT
+            value: "3000"
+          - name: HOSTNAME
+            value: 0.0.0.0
+          - name: NEXT_TELEMETRY_DISABLED
+            value: "1"
+          - name: JOB_SERVER_URL
+            value: http://127.0.0.1:3005
+          - name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                key: uri
+                name: streamystats-postgres-pgvector-cluster-app
+          - name: SESSION_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: session-secret
+                name: streamystats-config
+          - name: INTERNAL_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: session-secret
+                name: streamystats-config
+          - name: NEXT_SERVER_ACTIONS_ENCRYPTION_KEY
+            valueFrom:
+              secretKeyRef:
+                key: session-secret
+                name: streamystats-config
+          image: ghcr.io/fredrikburmester/streamystats-nextjs:v2.22.3@sha256:251d4ad094946d9711922b38878aacad0721c1f0db43c042df172f98a4294732
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: streamystats-postgres-pgvector-cluster
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$
+  imageName: "ghcr.io/tensorchord/cloudnative-vectorchord:18.6-1.1.1"
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 35m
+      memory: 760Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    shared_preload_libraries:
+      - vchord.so
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 512MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: false
+      parameters:
+        barmanObjectName: streamystats-postgres-pgvector-backup
+        serverName: streamystats-postgres-pgvector-pg18-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: streamystats-postgres-pgvector-backup-1
+  externalClusters:
+    - name: streamystats-postgres-pgvector-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: streamystats-postgres-pgvector-recovery
+          serverName: streamystats-postgres-pgvector-backup-1
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/database.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: streamystats-postgres-pgvector-database-app
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-database-app
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: app
+  cluster:
+    name: streamystats-postgres-pgvector-cluster
+  ensure: present
+  owner: app
+  template: template1
+  encoding: UTF8
+  databaseReclaimPolicy: retain
+  extensions:
+    - name: vector
+      ensure: present
+    - name: vchord
+      ensure: present
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: streamystats-postgres-pgvector-backup-secret
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-backup-secret
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: streamystats-postgres-pgvector-recovery-secret
+  namespace: streamystats
+  labels:
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: streamystats-postgres-pgvector-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: streamystats/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: streamystats-config
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-config
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: session-secret
+      remoteRef:
+        key: /cl01tl/streamystats/config
+        property: session-secret
+
+---
+# Source: streamystats/charts/streamystats/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: streamystats
+  labels:
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: streamystats
+    helm.sh/chart: streamystats-5.3.0
+  annotations:
+    gethomepage.dev/description: Streamystats
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Analysis
+    gethomepage.dev/icon: sh-streamystats.webp
+    gethomepage.dev/name: Media Statistics
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://streamystats.streamystats:80
+    gethomepage.dev/weight: "300"
+  namespace: streamystats
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "streamystats.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: streamystats
+          namespace: streamystats
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: streamystats-postgres-pgvector-backup
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-backup
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/streamystats/streamystats-postgres-pgvector-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: streamystats-postgres-pgvector-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: streamystats-postgres-pgvector-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: streamystats-postgres-pgvector-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: streamystats-postgres-pgvector-recovery
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-recovery
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/streamystats/streamystats-postgres-pgvector-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: streamystats-postgres-pgvector-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: streamystats-postgres-pgvector-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: streamystats-postgres-pgvector-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: streamystats-postgres-pgvector-cluster
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: streamystats-postgres-pgvector-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: streamystats/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-streamystats-http-2xx
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-streamystats-http-2xx
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://streamystats.streamystats:80
+
+---
+# Source: streamystats/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-streamystats-http-2xx
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-streamystats-http-2xx
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://streamystats.alexlebens.dev
+
+---
+# Source: streamystats/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-streamystats-http-2xx
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-streamystats-http-2xx
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://streamystats.alexlebens.dev
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: streamystats-postgres-pgvector-alert-rules
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-alert-rules
+    cnpg.io/cluster: streamystats-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/streamystats-postgres-pgvector
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="streamystats"} - cnpg_pg_replication_is_wal_receiver_up{namespace="streamystats"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="streamystats"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="streamystats"} - cnpg_pg_replication_is_wal_receiver_up{namespace="streamystats"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="streamystats"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="streamystats",pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "streamystats/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="streamystats",pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "streamystats/streamystats-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="streamystats", persistentvolumeclaim=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="streamystats",pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="streamystats",pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="streamystats",pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "streamystats/streamystats-postgres-pgvector-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="streamystats", pod=~"streamystats-postgres-pgvector-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: streamystats
+            cnpg_cluster: streamystats-postgres-pgvector-cluster
+
+---
+# Source: streamystats/charts/postgres-pgvector-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: streamystats-postgres-pgvector-scheduled-backup
+  namespace: streamystats
+  labels:
+    app.kubernetes.io/name: streamystats-postgres-pgvector-scheduled-backup
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 50 7 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: streamystats-postgres-pgvector-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: streamystats-postgres-pgvector-backup
+
+---
+# Source: streamystats/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: streamystats
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: streamystats
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: streamystats
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "streamystats"
+            - name: namespace
+              value: "streamystats"
+            - name: argocdApp
+              value: "streamystats"
+
+---
+# Source: streamystats/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: streamystats
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: streamystats
+    app.kubernetes.io/instance: streamystats
+    app.kubernetes.io/part-of: streamystats
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/streamystats

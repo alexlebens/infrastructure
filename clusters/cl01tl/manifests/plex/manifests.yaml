@@ -1,0 +1,388 @@
+---
+# Source: plex/charts/plex/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: plex
+  labels:
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: plex
+    helm.sh/chart: plex-5.3.0
+  namespace: plex
+
+
+
+
+
+---
+# Source: plex/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: plex-nfs-storage
+  namespace: plex
+  labels:
+    app.kubernetes.io/name: plex-nfs-storage
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: plex/charts/plex/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: plex-config
+  labels:
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: plex
+    helm.sh/chart: plex-5.3.0
+  namespace: plex
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "200Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: plex/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: plex-nfs-storage
+  namespace: plex
+  labels:
+    app.kubernetes.io/name: plex-nfs-storage
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  volumeName: plex-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: plex/charts/plex/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: plex
+  labels:
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: plex
+    app.kubernetes.io/service: plex
+    helm.sh/chart: plex-5.3.0
+  annotations:
+    external-dns.kubernetes.io/hostname: plex-lb.alexlebens.dev
+    lbipam.cilium.io/ips: 10.234.0.33
+  namespace: plex
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 32400
+      targetPort: 32400
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/name: plex
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: plex/charts/plex/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: plex
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: plex
+    helm.sh/chart: plex-5.3.0
+  namespace: plex
+spec:
+  revisionHistoryLimit: 3
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: plex
+      app.kubernetes.io/name: plex
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: plex
+        app.kubernetes.io/name: plex
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: plex
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - llama-server
+              namespaces:
+              - llama-server
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: VERSION
+            value: docker
+          image: ghcr.io/linuxserver/plex:1.43.6.11212-fa660d0cd-ls336@sha256:1e9b3d440cae2c514a0d59d75171d49596f2da40acb013a1dd364155b8060574
+          livenessProbe:
+            httpGet:
+              path: /identity
+              port: 32400
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /identity
+              port: 32400
+          resources:
+            limits:
+              gpu.intel.com/i915: 1
+            requests:
+              cpu: 100m
+              gpu.intel.com/i915: 1
+              memory: 790Mi
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /identity
+              port: 32400
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /config
+            name: config
+          - mountPath: /mnt/store
+            name: media
+            readOnly: true
+          - mountPath: /transcode
+            name: transcode
+      volumes: 
+        - name: config
+          persistentVolumeClaim:
+            claimName: plex-config
+        - name: media
+          persistentVolumeClaim:
+            claimName: plex-nfs-storage
+        - emptyDir: {}
+          name: transcode
+
+
+  
+
+---
+# Source: plex/charts/plex/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: plex
+  labels:
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: plex
+    helm.sh/chart: plex-5.3.0
+  namespace: plex
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "plex.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: plex
+          namespace: plex
+          port: 32400
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: plex/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-plex-http-2xx
+  namespace: plex
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-plex-http-2xx
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://plex.plex:32400/identity
+
+---
+# Source: plex/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-plex-http-2xx
+  namespace: plex
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-plex-http-2xx
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://plex.alexlebens.dev/identity
+
+---
+# Source: plex/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-plex-http-2xx
+  namespace: plex
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-plex-http-2xx
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://plex.alexlebens.dev/identity
+
+---
+# Source: plex/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: plex
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: plex
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: plex
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "plex"
+            - name: namespace
+              value: "plex"
+            - name: argocdApp
+              value: "plex"
+
+---
+# Source: plex/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: plex
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: plex
+    app.kubernetes.io/instance: plex
+    app.kubernetes.io/part-of: plex
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/plex

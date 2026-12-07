@@ -1,0 +1,2761 @@
+---
+# Source: affine/charts/affine/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: affine
+  labels:
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine
+    helm.sh/chart: affine-5.3.0
+  namespace: affine
+
+
+
+
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: affine-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: affine/charts/s3-bucket/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: affine-assets-backup-scripts
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-backup-scripts
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  backup.sh: |-
+    #!/usr/bin/env bash
+    set -eo pipefail
+    
+    send_ntfy() {
+      title="$1"
+      priority="$2"
+      message="$3"
+    
+      if [ "${NTFY_ENABLED}" != "true" ] || [ -z "${NTFY_URL:-}" ]; then
+        return 0
+      fi
+    
+      if [ -n "${NTFY_TOKEN-}" ]; then
+        wget -qO- --header "Authorization: Bearer ${NTFY_TOKEN}" --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      else
+        wget -qO- --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      fi
+    }
+    
+    # --- ${MODE} Phase ---
+    INCLUDE_FROM_FLAG=""
+    if [ "${BACKUP_LATEST_ONLY:-false}" = "true" ]; then
+      rclone lsf "src:${SRC_BUCKET}" \
+        --s3-no-check-bucket \
+        --recursive \
+        --files-only \
+        --include "**/base/*/backup.info" \
+        > /tmp/rclone-base-backups.txt
+    
+      sort /tmp/rclone-base-backups.txt | awk -F'/base/' 'NF==2 {
+        split($2, parts, "/");
+        latest[$1] = parts[1];
+      } END {
+        for (p in latest) {
+          print p "/base/" latest[p] "/**";
+        }
+      }' > /tmp/rclone-latest-includes.txt
+    
+      INCLUDE_FROM_FLAG="--include-from=/tmp/rclone-latest-includes.txt"
+    fi
+    
+    set +e
+    # shellcheck disable=SC2086
+    rclone ${MODE} \
+      "src:${SRC_BUCKET}" \
+      "dest:${DEST_BUCKET}" \
+      --s3-no-check-bucket \
+      ${RCLONE_EXCLUDE_FLAGS} \
+      ${BACKUP_MAX_AGE:+--max-age "${BACKUP_MAX_AGE}"} \
+      ${INCLUDE_FROM_FLAG} \
+      --verbose 2>&1 | tee /tmp/rclone-sync.log
+    sync_res=$?
+    set -e
+    
+    if [ "${NTFY_ENABLED}" = "true" ]; then
+      STATS=$(grep "Transferred:" /tmp/rclone-sync.log | tail -n 2 || true)
+      DATA_TRANS=$(echo "${STATS}" | head -n 1 | sed 's/.*Transferred:[ \t]*//')
+      if [ -z "${DATA_TRANS}" ]; then DATA_TRANS="Unknown"; fi
+    
+      if [ ${sync_res} -eq 0 ]; then
+        send_ntfy "✅ ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} transferred: ${DATA_TRANS}"
+      else
+        send_ntfy "🚨 ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, transferred: ${DATA_TRANS}"
+        exit ${sync_res}
+      fi
+    else
+      if [ ${sync_res} -ne 0 ]; then exit ${sync_res}; fi
+    fi
+    
+    if [ "${PRUNE_ENABLED}" = "true" ]; then
+      # --- Prune Phase ---
+      set +e
+      rclone delete \
+        "dest:${DEST_BUCKET}" \
+        --min-age "${PRUNE_AGE}" \
+        --verbose 2>&1 | tee /tmp/rclone-prune.log
+      prune_res=$?
+      set -e
+    
+      if [ "${NTFY_ENABLED}" = "true" ]; then
+        STATS=$(grep "Deleted:" /tmp/rclone-prune.log | tail -n 1 || true)
+        # shellcheck disable=SC2001
+        FILES_PRUNED=$(echo "${STATS}" | sed 's/.*Deleted:[ \t]*//')
+        if [ -z "${FILES_PRUNED}" ]; then
+          DELETED_COUNT=$(grep -c ": Deleted$" /tmp/rclone-prune.log || true)
+          FILES_PRUNED="${DELETED_COUNT} files"
+        fi
+    
+        if [ ${prune_res} -eq 0 ]; then
+          send_ntfy "✅ Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} pruned: ${FILES_PRUNED}"
+        else
+          send_ntfy "🚨 Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, pruned: ${FILES_PRUNED}"
+        fi
+      fi
+    
+      exit ${prune_res}
+    fi
+    
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: affine-valkey-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="affine-valkey-0.affine-valkey-headless.affine.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip affine-valkey-$POD_INDEX.affine-valkey-headless.affine.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
+---
+# Source: affine/charts/affine/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: affine-storage
+  labels:
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine
+    helm.sh/chart: affine-5.3.0
+  namespace: affine
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: affine/charts/affine/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: affine
+  labels:
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine
+    app.kubernetes.io/service: affine
+    helm.sh/chart: affine-5.3.0
+  namespace: affine
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 3010
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/name: affine
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: affine-valkey-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: affine-valkey-headless
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: affine-valkey-read
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: affine-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    statefulset.kubernetes.io/pod-name: affine-valkey-0
+
+---
+# Source: affine/charts/affine/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: affine
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine
+    helm.sh/chart: affine-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: affine
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: affine
+      app.kubernetes.io/name: affine
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: affine
+        app.kubernetes.io/name: affine
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: affine
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - command:
+          - /bin/sh
+          - -ec
+          - |
+            cp -f /tmp/config/config.json /root/.affine/config/config.json
+          image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
+          name: init-copy-config
+          resources:
+            requests:
+              cpu: 10m
+              memory: 10Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /root/.affine/config
+            name: config
+          - mountPath: /tmp/config
+            name: config-secret
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+        - command:
+          - node
+          - ./scripts/self-host-predeploy.js
+          env:
+          - name: NODE_ENV
+            value: production
+          - name: DEPLOYMENT_TYPE
+            value: selfhosted
+          - name: AFFINE_CONFIG_PATH
+            value: /root/.affine/config
+          - name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                key: uri
+                name: affine-postgres-pgvector-cluster-app
+          - name: REDIS_SERVER_HOST
+            value: affine-valkey.affine
+          - name: REDIS_SERVER_PORT
+            value: "6379"
+          - name: AFFINE_INDEXER_ENABLED
+            value: "false"
+          image: ghcr.io/toeverything/affine:0.27.4@sha256:b649f5ce2384ffdf13c23bccf81d759e15973d59d0b0058af65d895a84373099
+          name: migration
+          resources:
+            requests:
+              cpu: 10m
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /app/src
+            name: app-src
+          - mountPath: /root/.affine/config
+            name: config
+          - mountPath: /root/.affine/storage
+            name: storage
+          - mountPath: /tmp
+            name: tmp
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: NODE_ENV
+            value: production
+          - name: DEPLOYMENT_TYPE
+            value: selfhosted
+          - name: AFFINE_CONFIG_PATH
+            value: /root/.affine/config
+          - name: AFFINE_SERVER_EXTERNAL_URL
+            value: https://affine.alexlebens.dev
+          - name: AFFINE_SERVER_PORT
+            value: "3010"
+          - name: MAILER_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: MAILER_PORT
+            value: "25"
+          - name: MAILER_SECURE
+            value: "false"
+          - name: MAILER_SENDER
+            value: affine@alexlebens.dev
+          - name: S3_BUCKET
+            value: affine-assets
+          - name: S3_ENDPOINT
+            valueFrom:
+              secretKeyRef:
+                key: endpoint
+                name: affine-assets-secret
+          - name: S3_REGION
+            valueFrom:
+              secretKeyRef:
+                key: region
+                name: affine-assets-secret
+          - name: S3_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                key: access-key-id
+                name: affine-assets-secret
+          - name: S3_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: secret-access-key
+                name: affine-assets-secret
+          - name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                key: uri
+                name: affine-postgres-pgvector-cluster-app
+          - name: REDIS_SERVER_HOST
+            value: affine-valkey.affine
+          - name: REDIS_SERVER_PORT
+            value: "6379"
+          - name: AFFINE_INDEXER_ENABLED
+            value: "false"
+          image: ghcr.io/toeverything/affine:0.27.4@sha256:b649f5ce2384ffdf13c23bccf81d759e15973d59d0b0058af65d895a84373099
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3010
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3010
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 260Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /api/health
+              port: 3010
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+          - mountPath: /app/src
+            name: app-src
+          - mountPath: /root/.affine/config
+            name: config
+          - mountPath: /root/.affine/storage
+            name: storage
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: app-src
+        - emptyDir: {}
+          name: config
+        - name: config-secret
+          projected:
+            sources:
+            - secret:
+                name: affine-config
+        - name: storage
+          persistentVolumeClaim:
+            claimName: affine-storage
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: affine-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: affine-valkey-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: affine
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-path"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: affine
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "8fa824da128798e7e8135c78fc88dbd7"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: affine-valkey
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG) exit 0;; esac;
+                echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: affine-valkey
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: affine-valkey-init-scripts
+            defaultMode: 0555
+
+---
+# Source: affine/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: affine-assets-backup-a
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 3 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: affine-assets-backup-a
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: affine-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "affine-assets"
+                - name: DEST_BUCKET
+                  value: "affine-assets"
+                - name: BACKUP_NAME
+                  value: "a"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-a
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-a
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-a
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-a
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-a
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: affine/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: affine-assets-backup-c
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "30 2 * * 0"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: affine-assets-backup-c
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: affine-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "affine-assets"
+                - name: DEST_BUCKET
+                  value: "affine-assets"
+                - name: BACKUP_NAME
+                  value: "c"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-c
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-c
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-c
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-c
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-c
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: affine/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: affine-assets-backup-d
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 2 * * 0"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: affine-assets-backup-d
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: affine-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "affine-assets"
+                - name: DEST_BUCKET
+                  value: "affine-assets-6dd4468fad57973f"
+                - name: BACKUP_NAME
+                  value: "d"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-d
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-d
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-d
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-d
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-d
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: affine-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: affine-postgres-pgvector-cluster
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$
+  imageName: "ghcr.io/tensorchord/cloudnative-vectorchord:18.6-1.1.1"
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 15m
+      memory: 140Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    shared_preload_libraries:
+      - vchord.so
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 128MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: affine-postgres-pgvector-backup
+        serverName: affine-postgres-pgvector-pg18-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: affine-postgres-pgvector-backup-1
+  externalClusters:
+    - name: affine-postgres-pgvector-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: affine-postgres-pgvector-recovery
+          serverName: affine-postgres-pgvector-backup-1
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/database.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: affine-postgres-pgvector-database-app
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-database-app
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: app
+  cluster:
+    name: affine-postgres-pgvector-cluster
+  ensure: present
+  owner: app
+  template: template1
+  encoding: UTF8
+  databaseReclaimPolicy: retain
+  extensions:
+    - name: vector
+      ensure: present
+    - name: vchord
+      ensure: present
+
+---
+# Source: affine/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-oidc-secret
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/affine
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/affine
+        property: clientSecret
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-postgres-pgvector-backup-secret
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-backup-secret
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-postgres-pgvector-recovery-secret
+  namespace: affine
+  labels:
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine-postgres-pgvector-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: affine/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-assets-secret
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-secret
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        AWS_ACCESS_KEY_ID: "{{ .accessKeyId }}"
+        AWS_SECRET_ACCESS_KEY: "{{ .secretAccessKey }}"
+        AWS_REGION: "{{ .region }}"
+        ENDPOINT: "{{ .endpoint }}"
+        PATH_STYLE: "{{ .pathStyle }}"
+        access-key-id: "{{ .accessKeyId }}"
+        secret-access-key: "{{ .secretAccessKey }}"
+        region: "{{ .region }}"
+        endpoint: "{{ .endpoint }}"
+        path-style: "{{ .pathStyle }}"
+  data:
+    - secretKey: accessKeyId
+      remoteRef:
+        key: /s3/b/keys/affine-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: secretAccessKey
+      remoteRef:
+        key: /s3/b/keys/affine-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: region
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: endpoint
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: pathStyle
+      remoteRef:
+        key: /s3/b/config
+        property: PATH_STYLE
+
+---
+# Source: affine/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-assets-secret-backup-a
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-secret-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/affine-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/affine-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/a/config
+        property: PATH_STYLE
+
+---
+# Source: affine/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-assets-secret-backup-c
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-secret-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/affine-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/affine-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/c/config
+        property: PATH_STYLE
+
+---
+# Source: affine/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-assets-secret-backup-d
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-secret-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/affine-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/affine-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/d/config
+        property: PATH_STYLE
+
+---
+# Source: affine/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-assets-secret-backup-ntfy
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-assets-secret-backup-ntfy
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        ntfy-url: "{{ .url }}/{{ .topic }}"
+        ntfy-token: "{{ .token }}"
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /cl01tl/ntfy/config
+        property: internal-endpoint
+    - secretKey: topic
+      remoteRef:
+        key: /cl01tl/ntfy/topics
+        property: rclone
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: token
+
+---
+# Source: affine/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: affine-config
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-config
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    template:
+      engineVersion: v2
+      data:
+        config.json: |
+          {
+            "worker": {
+              "allowedOrigin": [
+                "https://affine.alexlebens.dev",
+                "http://localhost",
+                "https://localhost",
+                "http://127.0.0.1",
+                "https://127.0.0.1",
+                "assets://."
+              ]
+            },
+            "storages": {
+              "blob.storage": {
+                "provider": "aws-s3",
+                "bucket": "{{ .S3_BUCKET }}",
+                "config": {
+                  "endpoint": "{{ .S3_ENDPOINT }}",
+                  "region": "{{ .S3_REGION }}",
+                  "forcePathStyle": {{ .S3_PATH_STYLE }},
+                  "credentials": {
+                    "accessKeyId": "{{ .S3_ACCESS_KEY_ID }}",
+                    "secretAccessKey": "{{ .S3_SECRET_ACCESS_KEY }}"
+                  }
+                }
+              },
+              "avatar.storage": {
+                "provider": "fs",
+                "bucket": "avatars",
+                "config": {
+                  "path": "/root/.affine/storage"
+                }
+              }
+            },
+            "copilot": {
+              "enabled": true,
+              "storage": {
+                "provider": "aws-s3",
+                "bucket": "{{ .S3_BUCKET }}",
+                "config": {
+                  "endpoint": "{{ .S3_ENDPOINT }}",
+                  "region": "{{ .S3_REGION }}",
+                  "forcePathStyle": {{ .S3_PATH_STYLE }},
+                  "credentials": {
+                    "accessKeyId": "{{ .S3_ACCESS_KEY_ID }}",
+                    "secretAccessKey": "{{ .S3_SECRET_ACCESS_KEY }}"
+                  }
+                }
+              },
+              "byok": {
+                "enabled": true,
+                "allowCustomEndpoint": true,
+                "allowPrivateEndpoint": true
+              }
+            }
+          }
+  data:
+    - secretKey: S3_ENDPOINT
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: S3_REGION
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: S3_PATH_STYLE
+      remoteRef:
+        key: /s3/b/config
+        property: PATH_STYLE
+    - secretKey: S3_BUCKET
+      remoteRef:
+        key: /s3/b/keys/affine-assets
+        property: BUCKET_NAME
+    - secretKey: S3_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/b/keys/affine-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: S3_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/b/keys/affine-assets
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: affine/charts/affine/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: affine
+  labels:
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: affine
+    helm.sh/chart: affine-5.3.0
+  annotations:
+    gethomepage.dev/description: AFFiNE
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Knowledge
+    gethomepage.dev/icon: sh-affine-light.webp
+    gethomepage.dev/name: Knowledge
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://affine.affine:80/api/health
+    gethomepage.dev/weight: "200"
+  namespace: affine
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "affine.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: affine
+          namespace: affine
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: affine-postgres-pgvector-backup
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-backup
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/affine/affine-postgres-pgvector-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: affine-postgres-pgvector-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: affine-postgres-pgvector-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: affine-postgres-pgvector-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: affine-postgres-pgvector-recovery
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-recovery
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/affine/affine-postgres-pgvector-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: affine-postgres-pgvector-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: affine-postgres-pgvector-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: affine-postgres-pgvector-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: affine/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: affine
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "AFFiNE"
+  launchUrl: https://affine.alexlebens.dev
+  description: "All-in-one workspace for notes, docs, and knowledge management."
+  callbackUrls:
+    - https://affine.alexlebens.dev/oauth/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: EA40F3B5-FC19-D7A8-1EBF-A1ECC7414D30
+  clientSecretRef:
+    name: affine-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/affine.webp
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: affine-postgres-pgvector-cluster
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: affine-postgres-pgvector-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: affine/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-affine-http-2xx
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-affine-http-2xx
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://affine.affine:80/api/health
+
+---
+# Source: affine/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-affine-http-2xx
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-affine-http-2xx
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://affine.alexlebens.dev
+
+---
+# Source: affine/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-affine-http-2xx
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-affine-http-2xx
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://affine.alexlebens.dev
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: affine-postgres-pgvector-alert-rules
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-alert-rules
+    cnpg.io/cluster: affine-postgres-pgvector-cluster
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/affine-postgres-pgvector
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="affine"} - cnpg_pg_replication_is_wal_receiver_up{namespace="affine"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="affine"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="affine"} - cnpg_pg_replication_is_wal_receiver_up{namespace="affine"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="affine"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="affine",pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "affine/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="affine",pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "affine/affine-postgres-pgvector-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="affine", persistentvolumeclaim=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="affine",pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="affine",pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="affine",pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "affine/affine-postgres-pgvector-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="affine", pod=~"affine-postgres-pgvector-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: affine
+            cnpg_cluster: affine-postgres-pgvector-cluster
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: affine-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: affine-valkey
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="affine-valkey-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="affine-valkey-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="affine-valkey-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="affine-valkey-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="affine-valkey-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: affine/charts/postgres-pgvector-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: affine-postgres-pgvector-scheduled-backup
+  namespace: affine
+  labels:
+    app.kubernetes.io/name: affine-postgres-pgvector-scheduled-backup
+    helm.sh/chart: postgres-pgvector-cluster-9.1.0
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 0 5 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: affine-postgres-pgvector-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: affine-postgres-pgvector-backup
+
+---
+# Source: affine/charts/valkey/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: affine-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - affine
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: affine
+      app.kubernetes.io/component: metrics
+
+---
+# Source: affine/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: affine
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: affine
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: affine
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "affine"
+            - name: namespace
+              value: "affine"
+            - name: argocdApp
+              value: "affine"
+
+---
+# Source: affine/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: affine
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: affine
+    app.kubernetes.io/instance: affine
+    app.kubernetes.io/part-of: affine
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/affine

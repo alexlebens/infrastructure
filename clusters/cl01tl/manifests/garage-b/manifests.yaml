@@ -1,0 +1,609 @@
+---
+# Source: garage-b/charts/garage-ui/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garage-ui-config
+  namespace: garage-b
+  labels:
+    helm.sh/chart: garage-ui-0.14.0
+    app.kubernetes.io/name: garage-ui
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/version: "v0.14.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  config.yaml: |
+    auth:
+      admin:
+        enabled: false
+        existingSecret:
+          key: admin-password
+          name: ""
+        username: admin
+      metrics_public: false
+      oidc:
+        admin_role: platform-admin
+        admin_roles: []
+        client_id: E898D5A6-7293-4A09-A069-F44B3398AD0B
+        cookie_http_only: true
+        cookie_name: garage_session
+        cookie_same_site: lax
+        cookie_secure: true
+        email_attribute: email
+        enabled: true
+        existingSecret:
+          key: clientSecret
+          name: garage-b-oidc-secret
+        issuer_url: https://auth.alexlebens.dev
+        name_attribute: name
+        post_logout_redirect_url: ""
+        provider_name: AlexAuth
+        role_attribute_path: groups
+        scopes:
+        - openid
+        - email
+        - profile
+        - groups
+        session_max_age: 86400
+        skip_expiry_check: false
+        skip_issuer_check: false
+        team_attribute_path: ""
+        tls_skip_verify: false
+        username_attribute: preferred_username
+    cors:
+      allow_credentials: false
+      allowed_headers:
+      - Origin
+      - Content-Type
+      - Accept
+      - Authorization
+      allowed_methods:
+      - GET
+      - POST
+      - PUT
+      - DELETE
+      - OPTIONS
+      allowed_origins:
+      - '*'
+      enabled: true
+      max_age: 3600
+    garage:
+      admin_endpoint: http://cluster-b.garage-b:3903
+      endpoint: http://cluster-b.garage-b:3900
+      existingSecret:
+        key: admin-token
+        name: garage-operator-token
+      region: garage
+    logging:
+      format: json
+      level: info
+    server:
+      base_path: ""
+      domain: b-ui.s3.alexlebens.dev
+      environment: production
+      host: '::'
+      max_body_size: 314572800
+      max_header_size: 32768
+      port: 8080
+      protocol: http
+      read_buffer_size: 32768
+      root_url: https://b-ui.s3.alexlebens.dev
+      write_buffer_size: 4096
+
+---
+# Source: garage-b/charts/garage-ui/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: garage-ui
+  namespace: garage-b
+  labels:
+    helm.sh/chart: garage-ui-0.14.0
+    app.kubernetes.io/name: garage-ui
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/version: "v0.14.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: http
+    protocol: TCP
+    name: http
+  selector:
+    app.kubernetes.io/name: garage-ui
+    app.kubernetes.io/instance: garage-b
+
+---
+# Source: garage-b/charts/garage-ui/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: garage-ui
+  namespace: garage-b
+  labels:
+    helm.sh/chart: garage-ui-0.14.0
+    app.kubernetes.io/name: garage-ui
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/version: "v0.14.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: garage-ui
+      app.kubernetes.io/instance: garage-b
+  template:
+    metadata:
+      annotations:
+        checksum/config: e077211f59b2d2ee9fed3cdfef3ccbc8e59368eaddf06c20ae031b532ef950d5
+      labels:
+        app.kubernetes.io/name: garage-ui
+        app.kubernetes.io/instance: garage-b
+    spec:
+      securityContext:
+        fsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+      - name: garage-ui
+        securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+        image: "noooste/garage-ui:v0.14.0@sha256:e4a33c448304a3f6e60f08d6aa71b2471fd79ac870a5c7e178ea247dea3238b3"
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8080
+          protocol: TCP
+        env:
+        - name: GARAGE_UI_GARAGE_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: garage-operator-token
+              key: admin-token
+        - name: GARAGE_UI_AUTH_JWT_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: garage-ui-jwt-key
+              key: jwt-key.pem
+        - name: GARAGE_UI_AUTH_OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: garage-b-oidc-secret
+              key: clientSecret
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 5m
+              memory: 20Mi
+        volumeMounts:
+        - name: config
+          mountPath: /app/config.yaml
+          subPath: config.yaml
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: garage-ui-config
+
+---
+# Source: garage-b/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: garage-b-oidc-secret
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: garage-b-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/garage-b
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/garage-b
+        property: clientSecret
+
+---
+# Source: garage-b/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: garage-operator-token
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: garage-operator-token
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: rpc-secret
+      remoteRef:
+        key: /cl01tl/garage-operator/config
+        property: rpc-secret
+    - secretKey: admin-token
+      remoteRef:
+        key: /cl01tl/garage-operator/config
+        property: admin-token
+    - secretKey: metrics-token
+      remoteRef:
+        key: /cl01tl/garage-operator/config
+        property: metrics-token
+
+
+---
+# Source: garage-b/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: garage-ui-jwt-key
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: garage-ui-jwt-key
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: jwt-key.pem
+      remoteRef:
+        key: /cl01tl/garage-b/key
+        property: ui-cluster-b-jwt-key.pem
+
+---
+# Source: garage-b/templates/garage-cluster.yaml
+apiVersion: garage.rajsingh.info/v1beta2
+kind: GarageCluster
+metadata:
+  name: cluster-b
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: cluster-b
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  # renovate: datasource=docker depName=dxflrs/garage
+  image: dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+  replication:
+    factor: 3
+  blocks:
+    compressionLevel: "none"
+  storage:
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+                - key: garage.rajsingh.info/cluster
+                  operator: In
+                  values:
+                    - cluster-b
+            topologyKey: kubernetes.io/hostname
+    replicas: 3
+    metadata:
+      size: 10Gi
+      storageClassName: local-path
+    data:
+      size: 150Gi
+      storageClassName: local-path
+    resources:
+      requests:
+        cpu: 100m
+        memory: 100Mi
+  s3Api:
+    region: garage
+    rootDomain: ".b.s3.alexlebens.dev"
+  webApi:
+    rootDomain: ".b.s3.alexlebens.dev"
+  network:
+    rpcSecretRef:
+      name: garage-operator-token
+      key: rpc-secret
+  admin:
+    metricsRequireToken: true
+    adminTokenSecretRef:
+      name: garage-operator-token
+      key: admin-token
+    metricsTokenSecretRef:
+      name: garage-operator-token
+      key: metrics-token
+
+---
+# Source: garage-b/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cluster-b-s3
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: cluster-b-s3
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - "b.s3.alexlebens.dev"
+    - "*.b.s3.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: cluster-b
+          port: 3900
+          weight: 1
+
+
+---
+# Source: garage-b/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cluster-b-ui
+  namespace: garage-b
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: "Object Storage (B)"
+    gethomepage.dev/description: "Garage"
+    gethomepage.dev/group: "Storage"
+    gethomepage.dev/icon: "sh-garage.webp"
+    gethomepage.dev/siteMonitor: "http://garage-ui.garage-b:80"
+    gethomepage.dev/weight: "150"
+    gethomepage.dev/pod-selector: ""
+  labels:
+    app.kubernetes.io/name: cluster-b-ui
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - "b-ui.s3.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: garage-ui
+          port: 80
+          weight: 1
+
+---
+# Source: garage-b/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: garage-b
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: garage-b
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Garage Cluster (B)"
+  launchUrl: https://b-ui.s3.alexlebens.dev
+  description: "An S3-compatible object storage service running in cl01tl."
+  callbackUrls:
+    - https://b-ui.s3.alexlebens.dev/auth/oidc/callback
+    - https://b-ui.s3.alexlebens.dev/api/v1/auth/oidc/callback
+  pkceEnabled: false
+  skipConsent: true
+  allowedUserGroups:
+    - name: platform-admin
+      namespace: pocket-id-operator
+  clientID: E898D5A6-7293-4A09-A069-F44B3398AD0B
+  clientSecretRef:
+    name: garage-b-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/garage.webp
+
+---
+# Source: garage-b/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-garage-b-http-2xx
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-garage-b-http-2xx
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://garage-ui.garage-b:80
+
+---
+# Source: garage-b/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-garage-b-http-2xx
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-garage-b-http-2xx
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://b-ui.s3.alexlebens.dev
+
+---
+# Source: garage-b/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-garage-b-http-2xx
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-garage-b-http-2xx
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://b-ui.s3.alexlebens.dev
+
+---
+# Source: garage-b/templates/reference-grant.yaml
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-web-assets
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: allow-web-assets
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: web-assets
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: librechat
+  to:
+    - group: ""
+      kind: Service
+      name: cluster-b
+
+---
+# Source: garage-b/templates/service-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cluster-b
+  namespace: garage-b
+  labels:
+    app.kubernetes.io/name: cluster-b
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  selector:
+    matchLabels:
+      garage.rajsingh.info/cluster: cluster-b
+  endpoints:
+    - port: admin
+      interval: 5m
+      scrapeTimeout: 2m
+      bearerTokenSecret:
+        name: garage-operator-token
+        key: metrics-token
+
+---
+# Source: garage-b/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: garage-b
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: garage-b
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+    homelab.alexlebens.dev/auto-promote: "false"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: garage-b
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "garage-b"
+            - name: namespace
+              value: "garage-b"
+            - name: argocdApp
+              value: "garage-b"
+
+---
+# Source: garage-b/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: garage-b
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: garage-b
+    app.kubernetes.io/instance: garage-b
+    app.kubernetes.io/part-of: garage-b
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/garage-b

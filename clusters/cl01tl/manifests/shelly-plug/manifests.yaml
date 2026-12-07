@@ -1,0 +1,1744 @@
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: shelly-plug
+  labels:
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+
+
+
+
+
+---
+# Source: shelly-plug/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shelly-plug-scripts
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug-scripts
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+data:
+  fetch-repo.sh: |-
+    #!/bin/sh
+    set -eu
+    
+    cd /var/www/html
+    if [ -d ".git" ]; then
+      echo "Git repository found. Pulling latest changes..."
+      git pull
+    else
+      echo "Not a git repository. Initializing ..."
+      git init
+      git remote add origin https://github.com/geerlingguy/shelly-plug-prometheus.git
+      git fetch origin
+      git checkout origin/master -ft
+    fi
+    
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: shelly-plug-it05sp
+  labels:
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    app.kubernetes.io/service: shelly-plug-it05sp
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: it05sp
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/name: shelly-plug
+
+  
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: shelly-plug-it07sp
+  labels:
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    app.kubernetes.io/service: shelly-plug-it07sp
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: it07sp
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/name: shelly-plug
+
+
+
+---
+# Source: shelly-plug/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: shelly-plug-sp-server
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug-sp-server
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  type: ExternalName
+  externalName: "it05sp.alexlebens.dev"
+  ports:
+    - name: http
+      port: 80
+
+
+---
+# Source: shelly-plug/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: shelly-plug-sp-desktop
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug-sp-desktop
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  type: ExternalName
+  externalName: "it07sp.alexlebens.dev"
+  ports:
+    - name: http
+      port: 80
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shelly-plug-it05sp
+  labels:
+    app.kubernetes.io/controller: it05sp
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: it05sp
+      app.kubernetes.io/instance: shelly-plug
+      app.kubernetes.io/name: shelly-plug
+  template:
+    metadata:
+      annotations: 
+        match-regex.version-checker.io/main: ^[0-9]+\.[0-9]+\.[0-9]+-apache$
+      labels: 
+        app.kubernetes.io/controller: it05sp
+        app.kubernetes.io/instance: shelly-plug
+        app.kubernetes.io/name: shelly-plug
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: shelly-plug
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - command:
+          - /scripts/fetch-repo.sh
+          image: alpine/git:v2.54.1@sha256:2306e2b05ee0ef99f5d25b0779f645b24ae9f91ba187107503592fcdfe78da3a
+          name: init-fetch-repo
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10Mi
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+          - mountPath: /var/www/html
+            name: html
+          - mountPath: /scripts/fetch-repo.sh
+            name: scripts
+            readOnly: true
+            subPath: fetch-repo.sh
+      containers: 
+        - env:
+          - name: SHELLY_HOSTNAME
+            value: it05sp.alexlebens.dev
+          - name: SHELLY_GENERATION
+            value: "2"
+          envFrom:
+          - secretRef:
+              name: shelly-plug-it05sp-config-secret
+          image: php:8.6.0-apache@sha256:a00adf036bba2ea43cd008b7b90a24cf9887628b916e7b85cedded983de344cb
+          livenessProbe:
+            tcpSocket:
+              port: 80
+          name: main
+          readinessProbe:
+            tcpSocket:
+              port: 80
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          volumeMounts:
+          - mountPath: /var/www/html
+            name: html
+      volumes: 
+        - emptyDir: {}
+          name: html
+        - configMap:
+            defaultMode: 493
+            name: shelly-plug-scripts
+          name: scripts
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shelly-plug-it07sp
+  labels:
+    app.kubernetes.io/controller: it07sp
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: it07sp
+      app.kubernetes.io/instance: shelly-plug
+      app.kubernetes.io/name: shelly-plug
+  template:
+    metadata:
+      annotations: 
+        match-regex.version-checker.io/main: ^[0-9]+\.[0-9]+\.[0-9]+-apache$
+      labels: 
+        app.kubernetes.io/controller: it07sp
+        app.kubernetes.io/instance: shelly-plug
+        app.kubernetes.io/name: shelly-plug
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: shelly-plug
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - command:
+          - /scripts/fetch-repo.sh
+          image: alpine/git:v2.54.1@sha256:2306e2b05ee0ef99f5d25b0779f645b24ae9f91ba187107503592fcdfe78da3a
+          name: init-fetch-repo
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10Mi
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+          - mountPath: /var/www/html
+            name: html
+          - mountPath: /scripts/fetch-repo.sh
+            name: scripts
+            readOnly: true
+            subPath: fetch-repo.sh
+      containers: 
+        - env:
+          - name: SHELLY_HOSTNAME
+            value: it07sp.alexlebens.dev
+          - name: SHELLY_GENERATION
+            value: "2"
+          envFrom:
+          - secretRef:
+              name: shelly-plug-it07sp-config-secret
+          image: php:8.6.0-apache@sha256:a00adf036bba2ea43cd008b7b90a24cf9887628b916e7b85cedded983de344cb
+          livenessProbe:
+            tcpSocket:
+              port: 80
+          name: main
+          readinessProbe:
+            tcpSocket:
+              port: 80
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          volumeMounts:
+          - mountPath: /var/www/html
+            name: html
+      volumes: 
+        - emptyDir: {}
+          name: html
+        - configMap:
+            defaultMode: 493
+            name: shelly-plug-scripts
+          name: scripts
+
+
+  
+
+---
+# Source: shelly-plug/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: shelly-plug-it05sp-config-secret
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug-it05sp-config-secret
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: SHELLY_HTTP_USERNAME
+      remoteRef:
+        key: /it05sp/auth
+        property: username
+    - secretKey: SHELLY_HTTP_PASSWORD
+      remoteRef:
+        key: /it05sp/auth
+        property: password
+
+
+---
+# Source: shelly-plug/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: shelly-plug-it07sp-config-secret
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug-it07sp-config-secret
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: SHELLY_HTTP_USERNAME
+      remoteRef:
+        key: /it07sp/auth
+        property: username
+    - secretKey: SHELLY_HTTP_PASSWORD
+      remoteRef:
+        key: /it07sp/auth
+        property: password
+
+---
+# Source: shelly-plug/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: server-power-consumption
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: server-power-consumption
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-hardware
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "grafana"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 16,
+          "title": "Cost",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Active electricity tariff tier ($/kWh) based on Xcel Energy MN Time-of-Use schedule",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 0.15
+                  },
+                  {
+                    "color": "red",
+                    "value": 0.2
+                  }
+                ]
+              },
+              "unit": "currencyUSD"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 0,
+            "y": 1
+          },
+          "id": 11,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate)",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Rate",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            }
+          ],
+          "title": "Current Rate ($/kWh)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Real-time electricity burn rate in $/hr based on active tariff tier",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "#ad46ff",
+                "mode": "thresholds"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "currencyUSD"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 6,
+            "y": 1
+          },
+          "id": 12,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000 * on() group_left () (((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate))",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Cost/Hour",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            }
+          ],
+          "title": "Current Cost / Hour",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Total calculated electricity cost for the current month (Month to Date) accounting for dynamic peak/off-peak rates",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "currencyUSD"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 12,
+            "y": 1
+          },
+          "id": 14,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(avg_over_time(((sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000) * on() group_left () (((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate))[$__range:5m])) * $__range_s / 3600)",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Cost ($)",
+              "queryType": "randomWalk",
+              "range": false,
+              "refId": "A",
+              "useBackend": false,
+              "instant": true
+            }
+          ],
+          "timeFrom": "now/M",
+          "title": "Cost (Current Month)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Total calculated electricity cost for the prior calendar month accounting for dynamic peak/off-peak rates",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "currencyUSD"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 18,
+            "y": 1
+          },
+          "id": 18,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(avg_over_time(((sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000) * on() group_left () (((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate))[$__range:5m])) * $__range_s / 3600)",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Cost ($)",
+              "queryType": "randomWalk",
+              "range": false,
+              "refId": "A",
+              "useBackend": false,
+              "instant": true
+            }
+          ],
+          "timeFrom": "1M/M",
+          "timeShift": "1M/M",
+          "title": "Cost (Prior Month)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Calculated power cost rate over time based on dynamic Xcel Energy Time-of-Use rates",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "right",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "gradientMode": "opacity",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 4,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": true,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "decimals": 2,
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "currencyUSD"
+            }
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "id": 15,
+          "options": {
+            "alertThreshold": true,
+            "legend": {
+              "calcs": ["lastNotNull", "mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "((sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000) * on() group_left () (((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate))",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "{{service}} ($/hr)",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000 * on() group_left () (((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21)) * (((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9)) * $on_peak_rate_summer + (1 - ((month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 6) * (month((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 9))) * $on_peak_rate_winter) + (1 - ((day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 1) * (day_of_week((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) <= bool 5) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) >= bool 9) * (hour((vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10))))) < bool 21))) * $off_peak_rate))",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Total ($/hr)",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "B",
+              "useBackend": false
+            }
+          ],
+          "title": "Power Cost Rate",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 14
+          },
+          "id": 17,
+          "title": "Consumption",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "#ad46ff",
+                "mode": "thresholds"
+              },
+              "max": 600,
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 1000
+                  },
+                  {
+                    "color": "red",
+                    "value": 1200
+                  }
+                ]
+              },
+              "unit": "watt"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 0,
+            "y": 15
+          },
+          "id": 6,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "sum(power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"})",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Watts",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            }
+          ],
+          "title": "Power Consumption (Latest)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "#ad46ff",
+                "mode": "thresholds"
+              },
+              "max": 600,
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 1000
+                  },
+                  {
+                    "color": "red",
+                    "value": 1200
+                  }
+                ]
+              },
+              "unit": "watt"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 6,
+            "y": 15
+          },
+          "id": 4,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["mean"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "builder",
+              "expr": "sum(power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"})",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Watts",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            }
+          ],
+          "title": "Power Consumption (Average)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Total electricity consumed (kWh) for the current month (Month to Date)",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "kwh"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 12,
+            "y": 15
+          },
+          "id": 13,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(avg_over_time((sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000)[$__range:5m])) * $__range_s / 3600)",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Energy (kWh)",
+              "queryType": "randomWalk",
+              "range": false,
+              "refId": "A",
+              "useBackend": false,
+              "instant": true
+            }
+          ],
+          "timeFrom": "now/M",
+          "title": "Energy (Current Month)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Total electricity consumed (kWh) for the prior calendar month",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "kwh"
+            }
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 18,
+            "y": 15
+          },
+          "id": 19,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "(sum(avg_over_time((sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"}) / 1000)[$__range:5m])) * $__range_s / 3600)",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Energy (kWh)",
+              "queryType": "randomWalk",
+              "range": false,
+              "refId": "A",
+              "useBackend": false,
+              "instant": true
+            }
+          ],
+          "timeFrom": "1M/M",
+          "timeShift": "1M/M",
+          "title": "Energy (Prior Month)",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "axisSoftMax": 1000,
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "gradientMode": "opacity",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 4,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": true,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 600
+                  }
+                ]
+              },
+              "unit": "watt"
+            }
+          },
+          "gridPos": {
+            "h": 11,
+            "w": 24,
+            "x": 0,
+            "y": 19
+          },
+          "id": 2,
+          "options": {
+            "alertThreshold": true,
+            "legend": {
+              "calcs": ["lastNotNull", "mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "13.2.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "sum by (service) (power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"})",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "A",
+              "useBackend": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "disableTextWrap": false,
+              "editorMode": "code",
+              "expr": "sum(power{namespace=\"shelly-plug\", service=~\"shelly-plug-$plug\"})",
+              "fullMetaSearch": false,
+              "includeNullMetadata": true,
+              "interval": "",
+              "legendFormat": "Total",
+              "queryType": "randomWalk",
+              "range": true,
+              "refId": "B",
+              "useBackend": false
+            }
+          ],
+          "title": "Power Consumption",
+          "type": "timeseries"
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["hardware", "iot", "electricity use"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "allValue": ".*",
+            "allowCustomValue": true,
+            "current": {
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(power{namespace=\"shelly-plug\"}, service)",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Plug",
+            "multi": false,
+            "name": "plug",
+            "options": [],
+            "query": {
+              "query": "label_values(power{namespace=\"shelly-plug\"}, service)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 1,
+            "regex": "/shelly-plug-(.*)/",
+            "regexApplyTo": "value",
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "allowCustomValue": true,
+            "current": {
+              "text": "0.26",
+              "value": "0.26"
+            },
+            "description": "Xcel Energy MN summer (Jun-Sep) on-peak rate ($/kWh), Mon-Fri 9am-9pm",
+            "hide": 0,
+            "includeAll": false,
+            "label": "On-Peak Summer ($/kWh)",
+            "multi": false,
+            "name": "on_peak_rate_summer",
+            "options": [
+              {
+                "selected": false,
+                "text": "0.24",
+                "value": "0.24"
+              },
+              {
+                "selected": true,
+                "text": "0.26",
+                "value": "0.26"
+              },
+              {
+                "selected": false,
+                "text": "0.28",
+                "value": "0.28"
+              },
+              {
+                "selected": false,
+                "text": "0.30",
+                "value": "0.30"
+              }
+            ],
+            "query": "0.24, 0.26, 0.28, 0.30",
+            "skipUrlSync": false,
+            "type": "custom",
+            "valuesFormat": "csv"
+          },
+          {
+            "allowCustomValue": true,
+            "current": {
+              "text": "0.21",
+              "value": "0.21"
+            },
+            "description": "Xcel Energy MN winter (Oct-May) on-peak rate ($/kWh), Mon-Fri 9am-9pm",
+            "hide": 0,
+            "includeAll": false,
+            "label": "On-Peak Winter ($/kWh)",
+            "multi": false,
+            "name": "on_peak_rate_winter",
+            "options": [
+              {
+                "selected": false,
+                "text": "0.19",
+                "value": "0.19"
+              },
+              {
+                "selected": true,
+                "text": "0.21",
+                "value": "0.21"
+              },
+              {
+                "selected": false,
+                "text": "0.23",
+                "value": "0.23"
+              },
+              {
+                "selected": false,
+                "text": "0.25",
+                "value": "0.25"
+              }
+            ],
+            "query": "0.19, 0.21, 0.23, 0.25",
+            "skipUrlSync": false,
+            "type": "custom",
+            "valuesFormat": "csv"
+          },
+          {
+            "allowCustomValue": true,
+            "current": {
+              "text": "0.06",
+              "value": "0.06"
+            },
+            "description": "Xcel Energy MN Off-Peak rate ($/kWh). Base: $0.05 + fuel rider",
+            "hide": 0,
+            "includeAll": false,
+            "label": "Off-Peak ($/kWh)",
+            "multi": false,
+            "name": "off_peak_rate",
+            "options": [
+              {
+                "selected": false,
+                "text": "0.04",
+                "value": "0.04"
+              },
+              {
+                "selected": false,
+                "text": "0.05",
+                "value": "0.05"
+              },
+              {
+                "selected": true,
+                "text": "0.06",
+                "value": "0.06"
+              },
+              {
+                "selected": false,
+                "text": "0.07",
+                "value": "0.07"
+              },
+              {
+                "selected": false,
+                "text": "0.08",
+                "value": "0.08"
+              }
+            ],
+            "query": "0.04, 0.05, 0.06, 0.07, 0.08",
+            "skipUrlSync": false,
+            "type": "custom",
+            "valuesFormat": "csv"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-30d",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Server Power Consumption",
+      "uid": "023265aca2f075d392c0ce5d",
+      "id": null
+    }
+
+
+---
+# Source: shelly-plug/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sp-server
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: sp-server
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: "Server Plug"
+    gethomepage.dev/description: "Shelly"
+    gethomepage.dev/group: "Hardware"
+    gethomepage.dev/icon: "sh-shelly.webp"
+    gethomepage.dev/href: "https://sp-server.alexlebens.dev"
+    gethomepage.dev/siteMonitor: "https://sp-server.alexlebens.dev"
+    gethomepage.dev/weight: "250"
+    gethomepage.dev/pod-selector: ""
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - sp-server.alexlebens.dev
+  rules:
+    - backendRefs:
+        - group: traefik.io
+          kind: TraefikService
+          name: shelly-plug-sp-server@kubernetescrd
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+---
+# Source: shelly-plug/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sp-desktop
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: sp-desktop
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: "Desktop Plug"
+    gethomepage.dev/description: "Shelly"
+    gethomepage.dev/group: "Hardware"
+    gethomepage.dev/icon: "sh-shelly.webp"
+    gethomepage.dev/href: "https://sp-desktop.alexlebens.dev"
+    gethomepage.dev/siteMonitor: "https://sp-desktop.alexlebens.dev"
+    gethomepage.dev/weight: "300"
+    gethomepage.dev/pod-selector: ""
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - sp-desktop.alexlebens.dev
+  rules:
+    - backendRefs:
+        - group: traefik.io
+          kind: TraefikService
+          name: shelly-plug-sp-desktop@kubernetescrd
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+---
+# Source: shelly-plug/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: shelly-plug
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: shelly-plug
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  groups:
+    - name: shelly-plug-xcel-rates
+      rules:
+        - record: xcel_energy_is_on_peak
+          expr: |
+            (
+              (day_of_week(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) >= bool 1)
+              *
+              (day_of_week(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) <= bool 5)
+              *
+              (hour(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) >= bool 9)
+              *
+              (hour(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) < bool 21)
+            )
+        - record: xcel_energy_is_summer
+          expr: |
+            (month(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) >= bool 6)
+            *
+            (month(vector(time()) - 21600 + (3600 * ((month() >= bool 4) * (month() <= bool 10)))) <= bool 9)
+        - record: xcel_electricity_rate_usd_per_kwh
+          expr: |
+            (
+              (xcel_energy_is_on_peak == bool 1) * (
+                (xcel_energy_is_summer == bool 1) * 0.26
+                +
+                (xcel_energy_is_summer == bool 0) * 0.21
+              )
+              +
+              (xcel_energy_is_on_peak == bool 0) * 0.06
+            )
+        - record: power_cost_rate_usd_per_hour
+          expr: |
+            (power{namespace="shelly-plug"} / 1000) * on() group_left () xcel_electricity_rate_usd_per_kwh
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: shelly-plug-it05sp
+  labels:
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - shelly-plug
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: shelly-plug-it05sp
+      app.kubernetes.io/name: shelly-plug
+      app.kubernetes.io/instance: shelly-plug
+  endpoints:
+    - interval: 5m
+      port: metrics
+
+---
+# Source: shelly-plug/charts/shelly-plug/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: shelly-plug-it07sp
+  labels:
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: shelly-plug
+    helm.sh/chart: shelly-plug-5.3.0
+  namespace: shelly-plug
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - shelly-plug
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: shelly-plug-it07sp
+      app.kubernetes.io/name: shelly-plug
+      app.kubernetes.io/instance: shelly-plug
+  endpoints:
+    - interval: 5m
+      port: metrics
+
+
+
+
+
+
+
+
+
+---
+# Source: shelly-plug/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: shelly-plug
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: shelly-plug
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: shelly-plug
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "shelly-plug"
+            - name: namespace
+              value: "shelly-plug"
+            - name: argocdApp
+              value: "shelly-plug"
+
+---
+# Source: shelly-plug/templates/traefik-service.yaml
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: sp-server
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: sp-server
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  weighted:
+    services:
+      - name: shelly-plug-sp-server
+        port: 80
+        weight: 1
+
+
+---
+# Source: shelly-plug/templates/traefik-service.yaml
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: sp-desktop
+  namespace: shelly-plug
+  labels:
+    app.kubernetes.io/name: sp-desktop
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  weighted:
+    services:
+      - name: shelly-plug-sp-desktop
+        port: 80
+        weight: 1
+
+---
+# Source: shelly-plug/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: shelly-plug
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: shelly-plug
+    app.kubernetes.io/instance: shelly-plug
+    app.kubernetes.io/part-of: shelly-plug
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/shelly-plug

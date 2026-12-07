@@ -1,0 +1,770 @@
+---
+# Source: slskd/templates/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/name: slskd
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: slskd-5.3.0
+  namespace: slskd
+
+
+
+
+
+---
+# Source: slskd/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: slskd-nfs-storage
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: slskd-nfs-storage
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: slskd-app
+  labels:
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: slskd-5.3.0
+  namespace: slskd
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: slskd/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: slskd-nfs-storage
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: slskd-nfs-storage
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  volumeName: slskd-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    app.kubernetes.io/service: slskd
+    helm.sh/chart: slskd-5.3.0
+  namespace: slskd
+spec:
+  type: ClusterIP
+  ports:
+    - port: 5030
+      targetPort: 5030
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/name: slskd
+
+
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: slskd-5.3.0
+  namespace: slskd
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: slskd
+      app.kubernetes.io/name: slskd
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: slskd
+        app.kubernetes.io/name: slskd
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: slskd
+      automountServiceAccountToken: true
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                - qbittorrent
+            namespaces:
+            - qbittorrent
+            topologyKey: kubernetes.io/hostname
+      initContainers: 
+        - env:
+          - name: VPN_SERVICE_PROVIDER
+            value: airvpn
+          - name: VPN_TYPE
+            value: wireguard
+          - name: WIREGUARD_PRIVATE_KEY
+            valueFrom:
+              secretKeyRef:
+                key: private-key
+                name: airvpn-wireguard-conf
+          - name: WIREGUARD_PRESHARED_KEY
+            valueFrom:
+              secretKeyRef:
+                key: preshared-key
+                name: airvpn-wireguard-conf
+          - name: WIREGUARD_ADDRESSES
+            valueFrom:
+              secretKeyRef:
+                key: addresses
+                name: airvpn-wireguard-conf
+          - name: FIREWALL_VPN_INPUT_PORTS
+            valueFrom:
+              secretKeyRef:
+                key: input-ports
+                name: airvpn-wireguard-conf
+          - name: FIREWALL_OUTBOUND_SUBNETS
+            value: 127.0.0.0/8,192.168.1.0/24,10.244.0.0/16,10.96.0.0/12
+          - name: FIREWALL_INPUT_PORTS
+            value: 5030,4180,44180
+          - name: BLOCK_MALICIOUS
+            value: "off"
+          image: ghcr.io/qdm12/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                - /bin/sh
+                - -c
+                - (ip rule del table 51820; ip -6 rule del table 51820) || true
+          name: gluetun
+          readinessProbe:
+            exec:
+              command:
+              - /gluetun-entrypoint
+              - healthcheck
+            failureThreshold: 5
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            successThreshold: 1
+            timeoutSeconds: 15
+          resources:
+            requests:
+              cpu: 5m
+              memory: 40Mi
+          restartPolicy: Always
+          securityContext:
+            capabilities:
+              add:
+              - NET_ADMIN
+              - SYS_MODULE
+            privileged: true
+        - args:
+          - -ec
+          - |
+            sysctl -w net.ipv4.ip_forward=1;
+            sysctl -w net.ipv6.conf.all.disable_ipv6=1
+          command:
+          - /bin/sh
+          image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
+          name: init-sysctl
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10Mi
+          securityContext:
+            privileged: true
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: PUID
+            value: "1000"
+          - name: PGID
+            value: "1000"
+          - name: SLSKD_UMASK
+            value: "0"
+          - name: SLSKD_CONFIG
+            value: /config/slskd.yml
+          image: slskd/slskd:0.26.2@sha256:d0963a3e5b16facd295bf4f2156dad0182f246b1b21a032cae12f5494c694843
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5030
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5030
+          resources:
+            requests:
+              cpu: 250m
+              memory: 500Mi
+          startupProbe:
+            failureThreshold: 240
+            httpGet:
+              path: /health
+              port: 5030
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /app
+            name: app
+          - mountPath: /config/slskd.yml
+            name: config
+            readOnly: true
+            subPath: slskd.yml
+          - mountPath: /mnt/store
+            name: data
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:5030
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          envFrom:
+          - secretRef:
+              name: slskd-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ping
+              port: 4180
+            periodSeconds: 10
+            timeoutSeconds: 5
+          name: oauth
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 4180
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: app
+          persistentVolumeClaim:
+            claimName: slskd-app
+        - name: config
+          secret:
+            secretName: slskd-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: slskd-nfs-storage
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: slskd/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: slskd-oauth-proxy
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: slskd-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/slskd
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/slskd
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/slskd
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+
+---
+# Source: slskd/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: slskd-config
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: slskd-config
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    name: slskd-config
+    template:
+      engineVersion: v2
+      data:
+        slskd.yml: |
+          instance_name: cl01tl
+          relay:
+            enabled: false
+          directories:
+            incomplete: /mnt/store/slskd/Incomplete
+            downloads: /mnt/store/slskd/Downloads
+          shares:
+            directories:
+              - /mnt/store/Music
+            filters:
+              - \.ini$
+              - Thumbs.db$
+              - \.DS_Store$
+          blacklist:
+            enabled: false
+          transfers:
+            upload:
+              slots: 5
+              speed_limit: 5000
+            download:
+              destination:
+                permissions:
+                  mode: 777
+          web:
+            port: 5030
+            https:
+              disabled: true
+            logging: false
+            authentication:
+              disabled: true
+              username: {{ .webUser }}
+              password: {{ .webPassword }}
+              api_keys:
+                api:
+                  key: {{ .apiKey }}
+                  role: readwrite
+                  cidr: 10.244.0.0/16,10.96.0.0/12
+          metrics:
+            enabled: true
+            authentication:
+              disabled: true
+          feature:
+            swagger: false
+          soulseek:
+            username: {{ .soulseekUser }}
+            password: {{ .soulseekPassword }}
+            description: |
+              A slskd user. https://github.com/slskd/slskd
+            listen_port: 51466
+  data:
+    - secretKey: webUser
+      remoteRef:
+        key: /cl01tl/slskd/users/slskd
+        property: user
+    - secretKey: webPassword
+      remoteRef:
+        key: /cl01tl/slskd/users/slskd
+        property: password
+    - secretKey: apiKey
+      remoteRef:
+        key: /cl01tl/slskd/key
+        property: api-key
+    - secretKey: soulseekUser
+      remoteRef:
+        key: /cl01tl/slskd/soulseek
+        property: username
+    - secretKey: soulseekPassword
+      remoteRef:
+        key: /cl01tl/slskd/soulseek
+        property: password
+
+
+---
+# Source: slskd/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: airvpn-wireguard-conf
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: airvpn-wireguard-conf
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: conf
+      remoteRef:
+        key: /airvpn/config
+        property: conf
+    - secretKey: private-key
+      remoteRef:
+        key: /airvpn/config
+        property: private-key
+    - secretKey: preshared-key
+      remoteRef:
+        key: /airvpn/config
+        property: preshared-key
+    - secretKey: addresses
+      remoteRef:
+        key: /airvpn/config
+        property: addresses
+    - secretKey: input-ports
+      remoteRef:
+        key: /airvpn/config
+        property: input-ports
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: slskd-5.3.0
+  annotations:
+    gethomepage.dev/description: slskd
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Music
+    gethomepage.dev/icon: sh-slskd.webp
+    gethomepage.dev/name: Content
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://slskd.slskd:5030
+    gethomepage.dev/weight: "150"
+    gethomepage.dev/widget.key: '{{HOMEPAGE_VAR_SLSKD_KEY}}'
+    gethomepage.dev/widget.type: slskd
+    gethomepage.dev/widget.url: http://slskd.slskd:5030
+  namespace: slskd
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "slskd.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: slskd
+          namespace: slskd
+          port: 4180
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: slskd/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: slskd
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "slskd"
+  launchUrl: https://slskd.alexlebens.dev
+  description: "A modern client-server application for the Soulseek network."
+  callbackUrls:
+    - https://slskd.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+  clientID: 4C7D8B12-9A34-4E56-8F12-3D5A7B9C1E48
+  clientSecretRef:
+    name: slskd-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/slskd.webp
+
+---
+# Source: slskd/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-slskd-http-2xx
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-slskd-http-2xx
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://slskd.slskd:5030
+
+---
+# Source: slskd/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-slskd-http-2xx
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-slskd-http-2xx
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://slskd.alexlebens.dev
+
+---
+# Source: slskd/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-slskd-http-2xx
+  namespace: slskd
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-slskd-http-2xx
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://slskd.alexlebens.dev
+
+---
+# Source: slskd/charts/slskd/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: slskd
+  labels:
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: slskd
+    helm.sh/chart: slskd-5.3.0
+  namespace: slskd
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - slskd
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: slskd
+      app.kubernetes.io/name: slskd
+      app.kubernetes.io/instance: slskd
+  endpoints:
+    - interval: 3m
+      port: http
+      scrapeTimeout: 1m
+    - port: oauth-metrics
+
+
+
+
+  
+
+  
+
+---
+# Source: slskd/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: slskd
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: slskd
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: slskd
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "slskd"
+            - name: namespace
+              value: "slskd"
+            - name: argocdApp
+              value: "slskd"
+
+---
+# Source: slskd/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: slskd
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: slskd
+    app.kubernetes.io/instance: slskd
+    app.kubernetes.io/part-of: slskd
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/slskd

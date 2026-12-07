@@ -1,0 +1,1597 @@
+---
+# Source: foldergram/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: foldergram-cloudflared
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: foldergram
+
+
+
+
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: foldergram
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+
+
+
+
+
+---
+# Source: foldergram/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: foldergram-immich-sync
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: foldergram-immich-sync
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+data:
+  sync.py: |-
+    import http.cookiejar
+    import json
+    import os
+    import re
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from datetime import UTC, datetime
+    
+    IMMICH_URL = os.environ.get("IMMICH_URL", "http://immich-main.immich:80/api").rstrip("/")
+    API_KEY = os.environ.get("IMMICH_API_KEY", "")
+    GALLERY_PATH = os.environ.get("GALLERY_PATH", "/gallery/Favorites")
+    PRUNE_DELETED = os.environ.get("PRUNE_DELETED", "true").lower() in ("true", "1", "yes")
+    FOLDERGRAM_URL = os.environ.get("FOLDERGRAM_URL", "http://foldergram.foldergram:80").rstrip("/")
+    FOLDERGRAM_USERNAME = os.environ.get("FOLDERGRAM_USERNAME", "admin")
+    FOLDERGRAM_PASSWORD = os.environ.get("FOLDERGRAM_PASSWORD", "")
+    CSRF_ORIGIN = os.environ.get("CSRF_ORIGIN", "https://photos.alexlebens.dev").rstrip("/")
+    
+    # Persistent index file: maps asset_id -> filename on disk
+    INDEX_PATH = os.path.join(GALLERY_PATH, ".foldergram-index.json")
+    
+    # Extensions natively supported by Foldergram
+    SUPPORTED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+    SUPPORTED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+    VIDEO_EXTENSIONS = SUPPORTED_VIDEO_EXTENSIONS | {".avi"}
+    
+    
+    def trigger_foldergram_scan():
+        """Trigger Foldergram scan/library refresh if URL is configured."""
+        if not FOLDERGRAM_URL:
+            return
+        print(f"[sync] Notifying Foldergram at {FOLDERGRAM_URL} to refresh library...")
+        parsed_origin = urllib.parse.urlparse(CSRF_ORIGIN)
+        headers = {
+            "Origin": CSRF_ORIGIN,
+            "Referer": f"{CSRF_ORIGIN}/",
+            "Host": parsed_origin.netloc,
+            "X-Forwarded-Proto": parsed_origin.scheme or "https",
+            "x-foldergram-intent": "1",
+        }
+        cookie_jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+    
+        if FOLDERGRAM_PASSWORD:
+            login_body = json.dumps({"password": FOLDERGRAM_PASSWORD}).encode("utf-8")
+            try:
+                req = urllib.request.Request(
+                    f"{FOLDERGRAM_URL}/api/auth/login",
+                    data=login_body,
+                    headers={**headers, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=30) as resp:
+                    if resp.status not in (200, 204):
+                        print(f"[sync] Foldergram login returned HTTP {resp.status}.")
+                # Allow sending the session cookie over internal http:// cluster service URLs
+                if FOLDERGRAM_URL.startswith("http://"):
+                    for cookie in cookie_jar:
+                        cookie.secure = False
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="ignore").strip()
+                print(f"[sync] Foldergram login failed (HTTP {e.code}): {err_body}")
+            except Exception as e:  # noqa: BLE001
+                print(f"[sync] Foldergram login error: {e}")
+    
+        try:
+            req = urllib.request.Request(
+                f"{FOLDERGRAM_URL}/api/admin/rescan", headers=headers, method="POST"
+            )
+            with opener.open(req, timeout=30) as resp:
+                print(f"[sync] Foldergram rescan triggered (HTTP {resp.status}).")
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore").strip()
+            print(f"[sync] Foldergram rescan failed (HTTP {e.code}): {err_body}")
+        except Exception as e:  # noqa: BLE001
+            print(f"[sync] Could not connect to Foldergram at {FOLDERGRAM_URL}/api/admin/rescan: {e}")
+    
+    
+    def sanitize_filename(name):
+        """Replace filesystem-unsafe characters, collapse multiple underscores."""
+        name = re.sub(r"[^\w. ()-]", "_", name)
+        name = re.sub(r"_+", "_", name)
+        return name.strip("_. ")
+    
+    
+    def parse_immich_datetime(dt_str):
+        """Parse Immich ISO-8601 datetime string to a datetime object (UTC)."""
+        if not dt_str:
+            return None
+        # Immich returns e.g. "2023-07-15T14:32:10.000Z"
+        dt_str = dt_str.rstrip("Z")
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(dt_str, fmt).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+        return None
+    
+    
+    def is_video_asset(asset):
+        ext = os.path.splitext(asset.get("originalFileName") or "")[1].lower()
+        return asset.get("type") == "VIDEO" or ext in VIDEO_EXTENSIONS
+    
+    
+    def is_unsupported_image(asset):
+        """Return True for image assets whose original extension Foldergram cannot index (e.g. RAW/HEIC)."""
+        if is_video_asset(asset):
+            return False
+        ext = os.path.splitext(asset.get("originalFileName") or "")[1].lower()
+        return bool(ext) and ext not in SUPPORTED_IMAGE_EXTENSIONS
+    
+    
+    def target_extension(asset):
+        """Return the file extension to save locally, converting unsupported images to .jpg."""
+        if is_unsupported_image(asset):
+            return ".jpg"
+        orig = asset.get("originalFileName") or f"{asset['id']}.jpg"
+        _, ext = os.path.splitext(orig)
+        return ext.lower() if ext else ".jpg"
+    
+    
+    def format_standalone_name(asset, album_name=None):
+        """
+        Parse a clean Title Case name with year, preferring:
+        1. Immich asset description (exifInfo.description)
+        2. Immich album name
+        3. Parsed originalFileName
+        """
+        orig = asset.get("originalFileName") or f"{asset['id']}.jpg"
+        name, _ = os.path.splitext(orig)
+        ext = target_extension(asset)
+    
+        # Extract year from filename or metadata
+        year_match = re.search(r"\b((?:19|20)\d{2})\b", name)
+        year = year_match.group(1) if year_match else None
+        if not year:
+            dt = parse_immich_datetime(asset.get("localDateTime") or asset.get("fileCreatedAt"))
+            if dt:
+                year = str(dt.year)
+    
+        # Prefer Immich asset description, then album name, if set
+        description = ((asset.get("exifInfo") or {}).get("description") or "").strip()
+        preferred_title = description or (album_name or "").strip()
+        if preferred_title:
+            title = preferred_title
+            if year and year not in title:
+                title = f"{title} ({year})"
+            safe_title = sanitize_filename(title) or asset["id"][:8]
+            return f"{safe_title}{ext}"
+    
+        # Normalize separators to spaces
+        cleaned = re.sub(r"[_-]+", " ", name).strip()
+        # Strip common camera prefixes and leading date/time stamps
+        cleaned = re.sub(r"^(?:IMG|PXL|DSC|VID|MVIMG)\s+", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"^(?:19|20)\d{2}(?:\s+\d{1,2}){2,5}\s*", "", cleaned)
+        cleaned = re.sub(r"^(?:19|20)\d{6}\s*\d{6}\s*", "", cleaned)
+        # Strip trailing standalone sequence numbers
+        cleaned = re.sub(r"\s+\d+$", "", cleaned).strip()
+    
+        # If stripping left nothing or only digits (e.g. PXL_20220727_161057448), keep original stem
+        if not cleaned or cleaned.isdigit():
+            safe_orig = sanitize_filename(name) or asset["id"][:8]
+            return f"{safe_orig}{ext}"
+    
+        title = cleaned.title()
+        if year:
+            title = f"{title} ({year})"
+    
+        safe_title = sanitize_filename(title) or asset["id"][:8]
+        return f"{safe_title}{ext}"
+    
+    
+    def format_carousel_slide_name(album_name, slide_idx, total_slides, asset):
+        """
+        Format a carousel slide filename using the album name and slide index, e.g.:
+        'Icy Straight Point (2026) - 1.jpg'
+        """
+        ext = target_extension(asset)
+    
+        pad = 2 if total_slides >= 10 else 1
+        idx_str = f"{slide_idx:0{pad}d}"
+        safe_album = sanitize_filename(album_name) or "Album"
+        return f"{safe_album} - {idx_str}{ext}"
+    
+    
+    def ensure_unique_filename(desired, existing_names):
+        """If desired filename collides, append a short ID suffix before extension."""
+        if desired not in existing_names:
+            return desired
+        name, ext = os.path.splitext(desired)
+        suffix = 1
+        while True:
+            candidate = f"{name}_{suffix}{ext}"
+            if candidate not in existing_names:
+                return candidate
+            suffix += 1
+    
+    
+    def api_request(endpoint, method="GET", data=None):
+        url = f"{IMMICH_URL}/{endpoint.lstrip('/')}"
+        headers = {
+            "x-api-key": API_KEY,
+            "Accept": "application/json",
+        }
+        body = None
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(data).encode("utf-8")
+    
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    
+    
+    def fetch_asset_detail(asset_id):
+        """Fetch full asset detail (includes tags, description, exifInfo)."""
+        return api_request(f"assets/{asset_id}")
+    
+    
+    def fetch_asset_album_map():
+        """Fetch all Immich albums (owned + shared) and return {asset_id: album_name}."""
+        albums_by_id = {}
+        for endpoint in ("albums", "albums?shared=true"):
+            for album in api_request(endpoint):
+                aid = album.get("id")
+                if aid and aid not in albums_by_id:
+                    albums_by_id[aid] = album
+        albums = sorted(albums_by_id.values(), key=lambda a: (a.get("albumName") or "").lower())
+        print(f"[sync] Found {len(albums)} Immich albums.")
+        asset_to_album = {}
+        for album in albums:
+            album_id = album.get("id")
+            album_name = (album.get("albumName") or "").strip()
+            if not album_id or not album_name:
+                continue
+            try:
+                res = api_request(
+                    "search/metadata",
+                    method="POST",
+                    data={"albumIds": [album_id], "isFavorite": True, "page": 1, "size": 250},
+                )
+                assets_list = res.get("assets", {}).get("items", [])
+            except Exception as e:  # noqa: BLE001
+                print(f"[sync] Warning: failed to fetch album '{album_name}': {e}")
+                continue
+            for asset in assets_list:
+                aid = asset.get("id")
+                if aid and aid not in asset_to_album:
+                    asset_to_album[aid] = album_name
+        return asset_to_album
+    
+    
+    def download_asset(asset_id, dest_path, use_preview=False):
+        if use_preview:
+            url = f"{IMMICH_URL}/assets/{asset_id}/thumbnail?size=fullsize"
+        else:
+            url = f"{IMMICH_URL}/assets/{asset_id}/original"
+        req = urllib.request.Request(url, headers={"x-api-key": API_KEY})
+        tmp_path = f"{dest_path}.tmp"
+        with urllib.request.urlopen(req, timeout=300) as resp, open(tmp_path, "wb") as f:
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        os.replace(tmp_path, dest_path)
+    
+    
+    def load_index():
+        """Load {asset_id: filename} index from disk."""
+        if os.path.exists(INDEX_PATH):
+            try:
+                with open(INDEX_PATH) as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, OSError):
+                pass
+        return {}
+    
+    
+    def save_index(index):
+        tmp = INDEX_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(index, f, indent=2)
+        os.replace(tmp, INDEX_PATH)
+    
+    
+    def fetch_all_favorites():
+        assets = []
+        page = 1
+        size = 250
+        while True:
+            payload = {
+                "isFavorite": True,
+                "page": page,
+                "size": size,
+            }
+            res = api_request("search/metadata", method="POST", data=payload)
+            items = res.get("assets", {}).get("items", [])
+            if not items:
+                break
+            assets.extend(items)
+            if len(items) < size:
+                break
+            page += 1
+        return assets
+    
+    
+    def sync_favorites():
+        if not API_KEY:
+            print("[sync] ERROR: IMMICH_API_KEY is not set. Skipping sync.")
+            return
+    
+        os.makedirs(GALLERY_PATH, exist_ok=True)
+        print(f"[sync] Fetching favorites from {IMMICH_URL}...")
+        try:
+            favorites = fetch_all_favorites()
+        except Exception as e:  # noqa: BLE001
+            print(f"[sync] Failed to query Immich API: {e}")
+            return
+    
+        print(f"[sync] Found {len(favorites)} favorite assets in Immich.")
+    
+        try:
+            asset_to_album = fetch_asset_album_map()
+            print(f"[sync] Mapped {len(asset_to_album)} assets across Immich albums.")
+        except Exception as e:  # noqa: BLE001
+            print(f"[sync] Warning: failed to fetch Immich albums ({e}); syncing without carousels.")
+            asset_to_album = {}
+    
+        # Group favorites by album name (None = not in any album, or video)
+        album_groups = {}
+        for a in favorites:
+            album_name = None if is_video_asset(a) else asset_to_album.get(a["id"])
+            album_groups.setdefault(album_name, []).append(a)
+    
+        # Load persisted index: asset_id -> relative path on disk
+        index = load_index()
+    
+        # Build desired relative path for each remote asset
+        used_root_names = set()
+        remote_assets = {}  # asset_id -> desired relative path
+    
+        def asset_sort_key(asset):
+            dt = parse_immich_datetime(asset.get("localDateTime") or asset.get("fileCreatedAt"))
+            return (dt.isoformat() if dt else "", asset.get("originalFileName") or asset["id"])
+    
+        for album_name, group in album_groups.items():
+            if album_name and len(group) >= 2:
+                group.sort(key=asset_sort_key)
+                safe_album = sanitize_filename(album_name) or "Album"
+                # Foldergram supports 2-20 items per carousel; chunk larger albums (max 3)
+                chunks = [group[i : i + 3] for i in range(0, len(group), 3)]
+                if len(chunks) > 1 and len(chunks[-1]) == 1:
+                    # Avoid a 1-item trailing chunk by balancing the last two chunks
+                    chunks[-2].append(chunks[-1].pop())
+                    chunks.pop()
+                for chunk_idx, chunk in enumerate(chunks, start=1):
+                    folder_name = safe_album if len(chunks) == 1 else f"{safe_album} ({chunk_idx})"
+                    used_carousel_names = set()
+                    for slide_idx, a in enumerate(chunk, start=1):
+                        fname = format_carousel_slide_name(folder_name, slide_idx, len(chunk), a)
+                        fname = ensure_unique_filename(fname, used_carousel_names)
+                        used_carousel_names.add(fname)
+                        remote_assets[a["id"]] = os.path.join("carousels", folder_name, fname)
+            else:
+                for a in group:
+                    desired = format_standalone_name(a, asset_to_album.get(a["id"]))
+                    fname = ensure_unique_filename(desired, used_root_names)
+                    used_root_names.add(fname)
+                    remote_assets[a["id"]] = fname
+    
+        # Prune stale .tmp files in GALLERY_PATH
+        for root, _dirs, files in os.walk(GALLERY_PATH):
+            for fname in files:
+                if fname.endswith(".tmp"):
+                    try:
+                        os.remove(os.path.join(root, fname))
+                    except OSError:
+                        pass
+    
+        # Move relocated assets or download missing assets
+        downloaded = 0
+        moved = 0
+        for a in favorites:
+            aid = a["id"]
+            rel_path = remote_assets[aid]
+            target = os.path.join(GALLERY_PATH, rel_path)
+            old_rel_path = index.get(aid)
+    
+            if old_rel_path and old_rel_path != rel_path:
+                old_target = os.path.join(GALLERY_PATH, old_rel_path)
+                same_ext = (
+                    os.path.splitext(old_rel_path)[1].lower() == os.path.splitext(rel_path)[1].lower()
+                )
+                if os.path.exists(old_target) and not os.path.exists(target):
+                    if same_ext:
+                        os.makedirs(os.path.dirname(target), exist_ok=True)
+                        os.replace(old_target, target)
+                        index[aid] = rel_path
+                        save_index(index)
+                        moved += 1
+                        print(f"[sync] Moved: {old_rel_path} -> {rel_path}")
+                        continue
+                    try:
+                        os.remove(old_target)
+                        print(f"[sync] Removed old format: {old_rel_path}")
+                    except OSError as e:
+                        print(f"[sync] Failed to remove {old_target}: {e}")
+    
+            if not os.path.exists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                use_preview = is_unsupported_image(a)
+                print(f"[sync] Downloading: {rel_path} ...")
+                try:
+                    download_asset(aid, target, use_preview=use_preview)
+                    index[aid] = rel_path
+                    save_index(index)
+                    downloaded += 1
+                except Exception as e:  # noqa: BLE001
+                    print(f"[sync] Failed to download {aid}: {e}")
+                    if os.path.exists(target):
+                        try:
+                            os.remove(target)
+                        except OSError:
+                            pass
+            elif old_rel_path != rel_path:
+                index[aid] = rel_path
+                save_index(index)
+    
+        # Prune un-favourited / deleted assets
+        pruned = 0
+        if PRUNE_DELETED:
+            for aid in list(index.keys()):
+                if aid not in remote_assets:
+                    rel_path = index[aid]
+                    target = os.path.join(GALLERY_PATH, rel_path)
+                    print(f"[sync] Pruning: {rel_path} ...")
+                    try:
+                        os.remove(target)
+                        pruned += 1
+                    except FileNotFoundError:
+                        pruned += 1  # already gone
+                    except OSError as e:
+                        print(f"[sync] Failed to remove {target}: {e}")
+                    del index[aid]
+            save_index(index)
+    
+        # Remove empty directories under carousels/
+        carousels_dir = os.path.join(GALLERY_PATH, "carousels")
+        if os.path.isdir(carousels_dir):
+            for root, dirs, files in os.walk(carousels_dir, topdown=False):
+                if not dirs and not files:
+                    try:
+                        os.rmdir(root)
+                    except OSError:
+                        pass
+    
+        print(
+            f"[sync] Sync finished: {downloaded} downloaded, {moved} moved, {pruned} pruned, "
+            f"{len(remote_assets)} total in gallery."
+        )
+    
+        if downloaded > 0 or moved > 0 or pruned > 0:
+            trigger_foldergram_scan()
+    
+    
+    def main():
+        print("[sync] Starting Immich favorites sync...")
+        sync_favorites()
+        print("[sync] Sync completed successfully.")
+    
+    
+    if __name__ == "__main__":
+        main()
+    
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: foldergram-cache
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "20Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: foldergram-db
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: foldergram-gallery-favorites
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  accessModes:
+    - "ReadWriteMany"
+  resources:
+    requests:
+      storage: "50Gi"
+  storageClassName: "ceph-filesystem"
+
+
+---
+# Source: foldergram/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: foldergram-cloudflared
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/service: foldergram-cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: foldergram
+spec:
+  type: ClusterIP
+  ports:
+    - port: 20241
+      targetPort: 20241
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/name: cloudflared
+
+
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: foldergram
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    app.kubernetes.io/service: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 4141
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/name: foldergram
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: foldergram/charts/cloudflared/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foldergram-cloudflared
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: foldergram
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: foldergram
+      app.kubernetes.io/name: cloudflared
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: foldergram
+        app.kubernetes.io/name: cloudflared
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: foldergram-cloudflared
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cloudflared
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - tunnel
+          - --protocol
+          - auto
+          - --no-autoupdate
+          - --metrics
+          - 0.0.0.0:20241
+          - run
+          - --token
+          - $(CF_MANAGED_TUNNEL_TOKEN)
+          env:
+          - name: CF_MANAGED_TUNNEL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: cf-tunnel-token
+                name: foldergram-cloudflared-secret
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foldergram-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: foldergram
+      app.kubernetes.io/name: foldergram
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: foldergram
+        app.kubernetes.io/name: foldergram
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: foldergram
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: IMAGE_DETAIL_SOURCE
+            value: preview
+          - name: DERIVATIVE_MODE
+            value: eager
+          - name: DATA_ROOT
+            value: ./data
+          - name: GALLERY_ROOT
+            value: /gallery
+          - name: CSRF_TRUSTED_ORIGINS
+            value: https://photos.alexlebens.dev
+          image: ghcr.io/foldergram/foldergram:1.4.2@sha256:4c9678c155039900d165c55f2c4f17f9f461efecb63d2698ecb1e89285e6c7d1
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 4141
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 4141
+          resources:
+            requests:
+              cpu: 5m
+              memory: 130Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+          volumeMounts:
+          - mountPath: /app/data
+            name: data
+          - mountPath: /app/data/db
+            name: db
+          - mountPath: /gallery/Favorites
+            name: gallery-favorites
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: foldergram-cache
+        - name: db
+          persistentVolumeClaim:
+            claimName: foldergram-db
+        - name: gallery-favorites
+          persistentVolumeClaim:
+            claimName: foldergram-gallery-favorites
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: foldergram-sync
+  labels:
+    app.kubernetes.io/controller: sync
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  namespace: foldergram
+spec:
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  schedule: "0 4 * * 0"
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        metadata:
+          annotations: 
+            match-regex.version-checker.io/main: ^3\.[0-9]+-alpine$
+          labels: 
+            app.kubernetes.io/controller: sync
+            app.kubernetes.io/instance: foldergram
+            app.kubernetes.io/name: foldergram
+        spec: 
+          enableServiceLinks: false
+          serviceAccountName: foldergram
+          automountServiceAccountToken: false
+          securityContext: 
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          hostIPC: false
+          hostNetwork: false
+          hostPID: false
+          dnsPolicy: ClusterFirst
+          restartPolicy: Never
+          containers: 
+            - command:
+              - python3
+              - -u
+              - /scripts/sync.py
+              env:
+              - name: IMMICH_URL
+                value: http://immich-main.immich:80/api
+              - name: IMMICH_API_KEY
+                valueFrom:
+                  secretKeyRef:
+                    key: apiKey
+                    name: foldergram-immich-secret
+              - name: GALLERY_PATH
+                value: /gallery/Favorites
+              - name: PRUNE_DELETED
+                value: "true"
+              - name: FOLDERGRAM_URL
+                value: http://foldergram.foldergram:80
+              - name: FOLDERGRAM_USERNAME
+                valueFrom:
+                  secretKeyRef:
+                    key: foldergramUsername
+                    name: foldergram-immich-secret
+              - name: FOLDERGRAM_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    key: foldergramPassword
+                    name: foldergram-immich-secret
+              - name: CSRF_ORIGIN
+                value: https://photos.alexlebens.dev
+              image: python:3.15-alpine@sha256:d44b1254cb92329418d164b22b20d86bbd3869d48e80e09e476531a409a728bb
+              name: main
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+                runAsGroup: 1000
+                runAsNonRoot: true
+                runAsUser: 1000
+              volumeMounts:
+              - mountPath: /gallery/Favorites
+                name: gallery-favorites
+              - mountPath: /scripts/sync.py
+                name: sync-script
+                readOnly: true
+                subPath: sync.py
+          volumes: 
+            - name: gallery-favorites
+              persistentVolumeClaim:
+                claimName: foldergram-gallery-favorites
+            - configMap:
+                name: foldergram-immich-sync
+              name: sync-script
+
+
+  
+
+---
+# Source: foldergram/charts/cloudflared/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: foldergram-cloudflared-secret
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: foldergram-cloudflared-secret
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: foldergram
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: cf-tunnel-token
+      remoteRef:
+        key: /cloudflare/tunnels/foldergram
+        property: token
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: foldergram-db-backup-secret-a
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/foldergram/foldergram-db"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: foldergram-db-backup-secret-c
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/foldergram/foldergram-db"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: foldergram-db-backup-secret-d
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/foldergram/foldergram-db"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: foldergram/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: foldergram-immich-secret
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: foldergram-immich-secret
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: apiKey
+      remoteRef:
+        key: /cl01tl/immich/api-key
+        property: foldergram
+    - secretKey: foldergramUsername
+      remoteRef:
+        key: /cl01tl/foldergram/config
+        property: admin-username
+    - secretKey: foldergramPassword
+      remoteRef:
+        key: /cl01tl/foldergram/config
+        property: admin-password
+
+---
+# Source: foldergram/charts/foldergram/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: foldergram
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram
+    helm.sh/chart: foldergram-5.3.0
+  annotations:
+    gethomepage.dev/description: Foldergram
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: sh-foldergram.webp
+    gethomepage.dev/name: Photo Reel
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://foldergram.foldergram:80
+    gethomepage.dev/weight: "300"
+  namespace: foldergram
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "photos.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: foldergram
+          namespace: foldergram
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: foldergram/charts/cloudflared/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: cloudflared
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: foldergram
+spec:
+  prober:
+    url: blackbox-cloudflare.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://photos.alexlebens.dev
+
+---
+# Source: foldergram/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-foldergram-http-2xx
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-foldergram-http-2xx
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://foldergram.foldergram:80
+
+---
+# Source: foldergram/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-foldergram-http-2xx
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-foldergram-http-2xx
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://photos.alexlebens.dev
+
+---
+# Source: foldergram/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-foldergram-http-2xx
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-foldergram-http-2xx
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://photos.alexlebens.dev
+
+---
+# Source: foldergram/charts/cloudflared/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: foldergram
+spec:
+  groups:
+    - name: cloudflared.rules
+      rules:
+        - alert: CloudflaredDown
+          annotations:
+            description: Cloudflared tunnel has lost connection to the edge.
+            summary: Cloudflared tunnel {{ "{{" }} $labels.tunnel_id }} is down
+          expr: cloudflared_tunnel_active == 0
+          for: 1m
+          labels:
+            severity: critical
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: foldergram-db-backup
+  namespace: foldergram
+  labels:
+    app.kubernetes.io/name: foldergram-db-backup
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="foldergram", phase="Failed", pod=~"volsync-.*foldergram-db-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="foldergram", owner_kind="Job", owner_name=~"volsync-.*foldergram-db-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: foldergram-db
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'foldergram-db'.
+              Target: foldergram-db-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="foldergram-db-backup-source-a", obj_namespace="foldergram"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="foldergram", job_name=~"volsync-.*foldergram-db-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: foldergram-db
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'foldergram-db' has not completed successfully in 36h (schedule: '25 8 * * *').
+              Target: foldergram-db-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="foldergram-db-backup-source-c", obj_namespace="foldergram"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="foldergram", job_name=~"volsync-.*foldergram-db-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: foldergram-db
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'foldergram-db' has not completed successfully in 8d (schedule: '35 10 * * 4').
+              Target: foldergram-db-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="foldergram-db-backup-source-d", obj_namespace="foldergram"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="foldergram", job_name=~"volsync-.*foldergram-db-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: foldergram-db
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'foldergram-db' has not completed successfully in 8d (schedule: '35 9 * * 4').
+              Target: foldergram-db-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: foldergram-db-backup-source-a
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-source-a
+spec:
+  sourcePVC: foldergram-db
+  trigger:
+    schedule: 25 8 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: foldergram-db-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: foldergram-db-backup-source-c
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-source-c
+spec:
+  sourcePVC: foldergram-db
+  trigger:
+    schedule: 35 10 * * 4
+  restic:
+    pruneIntervalDays: 6
+    repository: foldergram-db-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: foldergram/charts/volsync-target-db/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: foldergram-db-backup-source-d
+  namespace: foldergram
+  labels:
+    helm.sh/chart: volsync-target-db-5.0.0
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: foldergram-db-backup-source-d
+spec:
+  sourcePVC: foldergram-db
+  trigger:
+    schedule: 35 9 * * 4
+  restic:
+    pruneIntervalDays: 34
+    repository: foldergram-db-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: foldergram/charts/cloudflared/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: foldergram-cloudflared
+  labels:
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: foldergram
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - foldergram
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: foldergram
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - interval: 30s
+      path: /metrics
+      port: metrics
+      scrapeTimeout: 10s
+
+
+
+
+
+
+
+
+
+---
+# Source: foldergram/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: foldergram
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: foldergram
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: foldergram
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "foldergram"
+            - name: namespace
+              value: "foldergram"
+            - name: argocdApp
+              value: "foldergram"
+
+---
+# Source: foldergram/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: foldergram
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: foldergram
+    app.kubernetes.io/instance: foldergram
+    app.kubernetes.io/part-of: foldergram
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/foldergram
