@@ -1,0 +1,387 @@
+---
+# Source: whodb/charts/whodb/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: whodb
+  labels:
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: whodb
+    helm.sh/chart: whodb-5.3.0
+  namespace: whodb
+---
+# Source: whodb/charts/whodb/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: whodb
+  labels:
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: whodb
+    app.kubernetes.io/service: whodb
+    helm.sh/chart: whodb-5.3.0
+  namespace: whodb
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/name: whodb
+---
+# Source: whodb/charts/whodb/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whodb
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: whodb
+    helm.sh/chart: whodb-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: whodb
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: whodb
+      app.kubernetes.io/name: whodb
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: whodb
+        app.kubernetes.io/name: whodb
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: whodb
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: WHODB_OPENAI_ENDPOINT
+            value: http://ai-gateway.ai-gateway:8080/v1
+          - name: WHODB_OPENAI_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: apiKey
+                name: whodb-ai-key
+          - name: WHODB_OPENAI_NAME
+            value: AI Gateway
+          image: clidey/whodb:0.141.0@sha256:981173fc1bb02f6b9e2539fef5e0e05a9bae38bb266aa482467a442240e8ff67
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          resources:
+            requests:
+              cpu: 5m
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:8080
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          envFrom:
+          - secretRef:
+              name: whodb-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ping
+              port: 4180
+            periodSeconds: 10
+            timeoutSeconds: 5
+          name: oauth
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 4180
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: tmp
+---
+# Source: whodb/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: whodb-oauth-proxy
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: whodb-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/whodb
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/whodb
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/whodb
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+---
+# Source: whodb/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: whodb-ai-key
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: whodb-ai-key
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: apiKey
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: homelab-virtual-key
+---
+# Source: whodb/charts/whodb/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: whodb
+  labels:
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: whodb
+    helm.sh/chart: whodb-5.3.0
+  annotations:
+    gethomepage.dev/description: WhoDB
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Analysis
+    gethomepage.dev/icon: sh-whodb.webp
+    gethomepage.dev/name: Database Viewer
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://whodb.whodb:80
+    gethomepage.dev/weight: "50"
+  namespace: whodb
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "whodb.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: whodb
+          namespace: whodb
+          port: 4180
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+# Source: whodb/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: whodb
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: whodb
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "WhoDB"
+  launchUrl: https://whodb.alexlebens.dev
+  description: "A lightweight, powerful, and user-friendly database management tool."
+  callbackUrls:
+    - https://whodb.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: platform-admin
+      namespace: pocket-id-operator
+  clientID: B7E58C3A-1F92-4D68-A34E-582CD61E9A0F
+  clientSecretRef:
+    name: whodb-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/whodb.webp
+---
+# Source: whodb/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-whodb-http-2xx
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-whodb-http-2xx
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://whodb.whodb:80
+---
+# Source: whodb/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-whodb-http-2xx
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-whodb-http-2xx
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://whodb.alexlebens.dev
+---
+# Source: whodb/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-whodb-http-2xx
+  namespace: whodb
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-whodb-http-2xx
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/part-of: whodb
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://whodb.alexlebens.dev
+---
+# Source: whodb/charts/whodb/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: whodb
+  labels:
+    app.kubernetes.io/instance: whodb
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: whodb
+    helm.sh/chart: whodb-5.3.0
+  namespace: whodb
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - whodb
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: whodb
+      app.kubernetes.io/name: whodb
+      app.kubernetes.io/instance: whodb
+  endpoints:
+    - port: oauth-metrics
