@@ -123,18 +123,16 @@ resolve_namespace() {
 }
 
 render_helm_chart() {
-  local CHART="" CHART_PATH="" RAW_OUTPUT_FILE="" SPLIT_OUTPUT_DIR=""
-  local API_VERSIONS="" BUILD_DEPS=false CLEANUP_RAW=false
+  local CHART="" CHART_PATH="" OUTPUT_FILE=""
+  local API_VERSIONS="" BUILD_DEPS=false
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --chart) CHART="$2"; shift 2 ;;
       --chart-path) CHART_PATH="$2"; shift 2 ;;
-      --raw-output-file) RAW_OUTPUT_FILE="$2"; shift 2 ;;
-      --split-output-dir) SPLIT_OUTPUT_DIR="$2"; shift 2 ;;
+      --output-file|--raw-output-file) OUTPUT_FILE="$2"; shift 2 ;;
       --api-versions) API_VERSIONS="$2"; shift 2 ;;
       --build-deps) BUILD_DEPS=true; shift ;;
-      --cleanup-raw) CLEANUP_RAW=true; shift ;;
       *) echo "Unknown argument to render_helm_chart: $1" >&2; return 1 ;;
     esac
   done
@@ -169,78 +167,32 @@ render_helm_chart() {
 
   echo ">> Rendering chart '${CHART}' into '${NAMESPACE}' namespace ..."
 
-  # Render to raw file
-  local RAW_FILE
-  local RAW_IS_TEMP=false
-  if [ -n "${RAW_OUTPUT_FILE}" ]; then
-    RAW_FILE="${RAW_OUTPUT_FILE}"
-    mkdir -p "$(dirname "${RAW_FILE}")"
+  # Render to output file (or temp file if none specified)
+  local OUT_FILE
+  local OUT_IS_TEMP=false
+  if [ -n "${OUTPUT_FILE}" ]; then
+    OUT_FILE="${OUTPUT_FILE}"
+    mkdir -p "$(dirname "${OUT_FILE}")"
   else
-    RAW_FILE="$(mktemp)"
-    RAW_IS_TEMP=true
+    OUT_FILE="$(mktemp)"
+    OUT_IS_TEMP=true
   fi
 
   local HELM_ERR_FILE
   HELM_ERR_FILE="$(mktemp)"
-  if ! helm template "${HELM_ARGS[@]}" > "${RAW_FILE}" 2>"${HELM_ERR_FILE}"; then
+  if ! helm template "${HELM_ARGS[@]}" > "${OUT_FILE}" 2>"${HELM_ERR_FILE}"; then
     echo ">> Failed helm template for ${CHART}" >&2
     if [ -s "${HELM_ERR_FILE}" ]; then
       cat "${HELM_ERR_FILE}" >&2
     fi
-    rm -f "${RAW_FILE}" "${HELM_ERR_FILE}"
+    rm -f "${OUT_FILE}" "${HELM_ERR_FILE}"
     return 1
   fi
   rm -f "${HELM_ERR_FILE}"
 
-  if [ "${RAW_IS_TEMP}" = false ]; then
-    echo ">> Raw template saved to ${RAW_FILE}"
-  fi
-
-  # Split into individual manifest files
-  if [ -n "${SPLIT_OUTPUT_DIR}" ]; then
-    local SPLIT_DIR="${SPLIT_OUTPUT_DIR}"
-    [[ "${SPLIT_DIR}" != */ ]] && SPLIT_DIR="${SPLIT_DIR}/"
-
-    mkdir -p "${SPLIT_DIR}"
-    echo ">> Splitting manifests into ${SPLIT_DIR} ..."
-
-    local YQ_ERR_FILE
-    YQ_ERR_FILE="$(mktemp)"
-    set -o pipefail
-    if ! yq '... comments=""' "${RAW_FILE}" \
-      | yq 'select(. != null)' \
-      | (cd "${SPLIT_DIR}" && yq -s '.kind + "-" + .metadata.name + ".yaml"') > /dev/null 2>"${YQ_ERR_FILE}"; then
-      echo ">> Failed yq splitting for ${CHART}" >&2
-      if [ -s "${YQ_ERR_FILE}" ]; then
-        cat "${YQ_ERR_FILE}" >&2
-      fi
-      rm -f "${YQ_ERR_FILE}"
-      if [ "${RAW_IS_TEMP}" = true ] || [ "${CLEANUP_RAW}" = true ]; then
-        rm -f "${RAW_FILE}"
-      fi
-      return 1
-    fi
-    rm -f "${YQ_ERR_FILE}"
-
-    for file in "${SPLIT_DIR}"*; do
-      if [ -f "${file}" ]; then
-        yq -i '... comments=""' "${file}" > /dev/null 2>&1 || true
-        # Inject metadata.namespace if omitted
-        case "$(basename "${file}")" in
-          CustomResourceDefinition-*|ClusterRole-*|ClusterRoleBinding-*|ClusterSecretStore-*|ClusterIssuer-*|ClusterImageCatalog-*|Namespace-*|StorageClass-*|PersistentVolume-*)
-            ;;
-          *)
-            NAMESPACE="${NAMESPACE}" yq -i '.metadata.namespace = (.metadata.namespace // env(NAMESPACE))' "${file}" > /dev/null 2>&1 || true
-            ;;
-        esac
-      fi
-    done
-
-    echo ">> Split manifests created successfully for ${CHART}"
-  fi
-
-  # Cleanup raw file if requested or temp
-  if [ "${RAW_IS_TEMP}" = true ] || [ "${CLEANUP_RAW}" = true ]; then
-    rm -f "${RAW_FILE}"
+  if [ "${OUT_IS_TEMP}" = false ]; then
+    echo ">> Rendered manifests saved to ${OUT_FILE}"
+  else
+    rm -f "${OUT_FILE}"
   fi
 }

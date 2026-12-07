@@ -96,7 +96,15 @@ exit 0
   assert_output "dependency build --skip-refresh"
 }
 
-@test "render_helm_chart: persists raw output when --raw-output-file is set" {
+@test "render_helm_chart: persists output when --output-file is set" {
+  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --output-file "${OUT_DIR}/demo/manifests.yaml"
+  assert_success
+  assert [ -s "${OUT_DIR}/demo/manifests.yaml" ]
+  run grep -c "kind:" "${OUT_DIR}/demo/manifests.yaml"
+  assert_output "4"
+}
+
+@test "render_helm_chart: persists output when --raw-output-file alias is set" {
   run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --raw-output-file "${OUT_DIR}/raw/demo.yaml"
   assert_success
   assert [ -s "${OUT_DIR}/raw/demo.yaml" ]
@@ -104,67 +112,12 @@ exit 0
   assert_output "4"
 }
 
-@test "render_helm_chart: splits manifests into <Kind>-<name>.yaml files" {
-  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --split-output-dir "${OUT_DIR}/split"
-  assert_success
-  run ls "${OUT_DIR}/split"
-  assert_output "ClusterRole-demo-reader.yaml
-CustomResourceDefinition-widgets.example.com.yaml
-Deployment-demo.yaml
-Service-demo.yaml"
-}
-
-@test "render_helm_chart: injects namespace only into namespaced resources lacking one" {
-  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --split-output-dir "${OUT_DIR}/split"
-  assert_success
-
-  run yq '.metadata.namespace' "${OUT_DIR}/split/Deployment-demo.yaml"
-  assert_output "demo"
-  run yq '.metadata.namespace' "${OUT_DIR}/split/Service-demo.yaml"
-  assert_output "explicit-ns"
-  run yq '.metadata.namespace' "${OUT_DIR}/split/ClusterRole-demo-reader.yaml"
-  assert_output "null"
-  run yq '.metadata.namespace' "${OUT_DIR}/split/CustomResourceDefinition-widgets.example.com.yaml"
-  assert_output "null"
-}
-
-@test "render_helm_chart: does not inject namespace into ClusterImageCatalog" {
-  cat >> "${HELM_FIXTURE}" <<'EOF'
-apiVersion: postgresql.cnpg.io/v1
-kind: ClusterImageCatalog
-metadata:
-  name: postgresql-standard-trixie
----
-EOF
-
-  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --split-output-dir "${OUT_DIR}/split"
-  assert_success
-
-  run yq '.metadata.namespace' "${OUT_DIR}/split/ClusterImageCatalog-postgresql-standard-trixie.yaml"
-  assert_output "null"
-}
-
-@test "render_helm_chart: strips comments from split manifests" {
-  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --split-output-dir "${OUT_DIR}/split"
-  assert_success
-  run grep -r "#" "${OUT_DIR}/split"
-  assert_failure
-}
-
-@test "render_helm_chart: --cleanup-raw removes persisted raw file after split" {
-  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" \
-    --raw-output-file "${OUT_DIR}/raw.yaml" --split-output-dir "${OUT_DIR}/split" --cleanup-raw
-  assert_success
-  assert [ ! -e "${OUT_DIR}/raw.yaml" ]
-  assert [ -f "${OUT_DIR}/split/Deployment-demo.yaml" ]
-}
-
-@test "render_helm_chart: helm template failure returns non-zero and removes raw file" {
-  HELM_FAIL=1 run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --raw-output-file "${OUT_DIR}/raw.yaml"
+@test "render_helm_chart: helm template failure returns non-zero and removes output file" {
+  HELM_FAIL=1 run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --output-file "${OUT_DIR}/manifests.yaml"
   assert_failure
   assert_output --partial "Failed helm template for demo"
   assert_output --partial "boom"
-  assert [ ! -e "${OUT_DIR}/raw.yaml" ]
+  assert [ ! -e "${OUT_DIR}/manifests.yaml" ]
 }
 
 @test "helm_init: normalizes and deduplicates chart file paths" {

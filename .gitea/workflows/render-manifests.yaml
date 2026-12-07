@@ -54,12 +54,23 @@ jobs:
           path: infrastructure-manifests
           filter: blob:none
 
+      - name: Check Directories for Changes
+        id: check-dir-changes
+        env:
+          MAIN_DIR: ${{ env.MAIN_DIR }}
+          MANIFEST_DIR: ${{ env.MANIFEST_DIR }}
+          CLUSTER: ${{ env.CLUSTER }}
+          RENDER_ALL: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          DIFF_TARGET: ${{ github.event_name == 'pull_request' && 'HEAD^..HEAD' || '' }}
+        run: .mise/tasks/gitea/detect-manifests
+
       - name: Setup Tools (mise)
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         run: mise install
 
       - name: Cache Helm Dependencies
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
-        if: github.event.inputs.clear_cache != 'true'
+        if: steps.check-dir-changes.outputs.changes-detected == 'true' && github.event.inputs.clear_cache != 'true'
         with:
           path: |
             ~/.cache/helm
@@ -73,28 +84,33 @@ jobs:
 
       - name: Configure Kubeconfig
         uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         with:
           method: kubeconfig
           kubeconfig: ${{ secrets.KUBECONFIG }}
 
       - name: Get Cluster Fingerprint
         id: cluster-fingerprint
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         run: mise run kube:api-versions --fingerprint
 
       - name: Cache Cluster API Versions
         id: cache-api-versions
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         with:
           path: ~/.cache/k8s-api-versions
           key: ${{ runner.os }}-k8s-api-versions-${{ steps.cluster-fingerprint.outputs.fingerprint }}
 
       - name: Get Cluster API Versions
         id: get-api-versions
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         run: mise run kube:api-versions --cache-file ~/.cache/k8s-api-versions/api-versions.txt
 
       - name: Cache CRD Schemas
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
         id: cache-schemas
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         with:
           path: ~/.schemas
           key: ${{ runner.os }}-crd-schemas-v2-${{ steps.cluster-fingerprint.outputs.fingerprint }}
@@ -103,11 +119,13 @@ jobs:
             ${{ runner.os }}-crd-schemas-v1-
 
       - name: Generate CRD Schemas
-        if: steps.cache-schemas.outputs.cache-hit != 'true'
+        if:
+          steps.check-dir-changes.outputs.changes-detected == 'true' && steps.cache-schemas.outputs.cache-hit != 'true'
         run: mise run kube:generate-schemas
 
       - name: Determine Mode & Prepare Branch
         id: mode
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -117,16 +135,6 @@ jobs:
           BASE_BRANCH: ${{ env.BASE_BRANCH }}
           BRANCH_NAME_BASE: ${{ env.BRANCH_NAME_BASE }}
         run: mise run gitea:detect-manifest-mode
-
-      - name: Check Directories for Changes
-        id: check-dir-changes
-        env:
-          MAIN_DIR: ${{ env.MAIN_DIR }}
-          MANIFEST_DIR: ${{ env.MANIFEST_DIR }}
-          CLUSTER: ${{ env.CLUSTER }}
-          RENDER_ALL: ${{ steps.mode.outputs.render-all }}
-          DIFF_TARGET: ${{ steps.mode.outputs.diff-target }}
-        run: mise run gitea:detect-manifests
 
       - name: Render Helm Manifests
         id: render-manifests
