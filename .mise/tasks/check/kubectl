@@ -2,6 +2,11 @@
 #MISE description="Perform server-side Kubernetes API dry-run validation using kubectl"
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/helm.sh
+source "${REPO_ROOT}/.mise/lib/helm.sh"
+
 # Parse optional command-line flags
 CHART_ENV="${CHART:-}"
 CHART=""
@@ -85,6 +90,17 @@ check_ignored() {
   return 0
 }
 
+if [ -n "${CHART}" ]; then
+  NAMESPACE=$(resolve_namespace "${CHART}")
+elif [ -d "${MANIFEST_PATH}" ]; then
+  NAMESPACE=$(resolve_namespace "$(basename "${MANIFEST_PATH}")")
+else
+  NAMESPACE="default"
+fi
+
+CLUSTER_SCOPED_KINDS="^(CustomResourceDefinition|ClusterRole|ClusterRoleBinding|ClusterSecretStore|ClusterIssuer|ClusterImageCatalog|Namespace|StorageClass|PersistentVolume|PriorityClass|ValidatingWebhookConfiguration|MutatingWebhookConfiguration|APIService|IngressClass|GatewayClass|VolumeSnapshotClass|CSIDriver|RuntimeClass)$"
+YQ_FILTER='select(. != null) | select(.metadata.annotations."helm.sh/hook" == null) | with(select(.kind | test("'"${CLUSTER_SCOPED_KINDS}"'") | not); .metadata.namespace = (.metadata.namespace // env(NAMESPACE)))'
+
 set +e
 if [ -d "${MANIFEST_PATH}" ]; then
   shopt -s nullglob
@@ -96,10 +112,10 @@ if [ -d "${MANIFEST_PATH}" ]; then
     exit 0
   fi
 
-  APPLY_OUTPUT=$(kubectl apply --server-side --force-conflicts --dry-run=server -f <(yq 'select(.metadata.annotations."helm.sh/hook" == null)' "${MANIFEST_FILES[@]}") 2>&1)
+  APPLY_OUTPUT=$(kubectl apply --server-side --force-conflicts --dry-run=server -f <(NAMESPACE="${NAMESPACE}" yq "${YQ_FILTER}" "${MANIFEST_FILES[@]}") 2>&1)
   EXIT_CODE=$?
 else
-  APPLY_OUTPUT=$(kubectl apply --server-side --force-conflicts --dry-run=server -f <(yq 'select(.metadata.annotations."helm.sh/hook" == null)' "${MANIFEST_PATH}") 2>&1)
+  APPLY_OUTPUT=$(kubectl apply --server-side --force-conflicts --dry-run=server -f <(NAMESPACE="${NAMESPACE}" yq "${YQ_FILTER}" "${MANIFEST_PATH}") 2>&1)
   EXIT_CODE=$?
 fi
 set -e

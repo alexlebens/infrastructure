@@ -89,3 +89,63 @@ gamma"
   assert_success
   assert_equal "$(_output_value render-dir-csv)" "alpha"
 }
+
+@test "detect-manifest-changes: with manifest-dir skips existing Kargo-managed chart updates" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  assert_success
+  assert_output --partial "Skipping Kargo-managed chart(s): alpha"
+  assert_equal "$(_output_value changes-detected)" "false"
+  assert_equal "$(_output_value render-dir-csv)" ""
+}
+
+@test "detect-manifest-changes: with manifest-dir bootstraps brand-new charts" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  _fixture_write "clusters/cl01tl/helm/delta/Chart.yaml" "name: delta"
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  assert_success
+  assert_output --partial "Bootstrapping new chart(s): delta"
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value render-dir-csv)" "delta"
+}
+
+@test "detect-manifest-changes: with manifest-dir prunes deleted charts" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  git rm -q -r clusters/cl01tl/helm/beta
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  assert_success
+  assert_output --partial "Pruning deleted chart(s): beta"
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value render-dir-csv)" "beta"
+}
+
+@test "detect-manifest-changes: with manifest-dir handles mixed bootstrap, delete, and skip" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_write "clusters/cl01tl/helm/delta/Chart.yaml" "name: delta"
+  git rm -q -r clusters/cl01tl/helm/beta
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  assert_success
+  assert_output --partial "Bootstrapping new chart(s): delta"
+  assert_output --partial "Pruning deleted chart(s): beta"
+  assert_output --partial "Skipping Kargo-managed chart(s): alpha"
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value render-dir-csv)" "beta,delta"
+}
+
+@test "detect-manifest-changes: render-all with manifest-dir still discovers every chart" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --render-all true
+  assert_success
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value render-dir-csv)" "alpha,beta,gamma"
+}

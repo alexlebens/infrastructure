@@ -4,6 +4,7 @@ set -euo pipefail
 
 # Parse optional command-line flags
 MAIN_DIR="${MAIN_DIR:-.}"
+MANIFEST_DIR="${MANIFEST_DIR:-}"
 CLUSTER="${CLUSTER:-cl01tl}"
 RENDER_ALL="${RENDER_ALL:-false}"
 DIFF_TARGET="${DIFF_TARGET:-}"
@@ -13,6 +14,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --main-dir)
       MAIN_DIR="$2"
+      shift 2
+      ;;
+    --manifest-dir)
+      MANIFEST_DIR="$2"
       shift 2
       ;;
     --cluster)
@@ -28,7 +33,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run gitea:detect-manifests [--main-dir <dir>] [--cluster <cluster>] [--render-all <true|false>] [--diff-target <target>]"
+      echo "Usage: mise run gitea:detect-manifests [--main-dir <dir>] [--manifest-dir <dir>] [--cluster <cluster>] [--render-all <true|false>] [--diff-target <target>]"
       echo "Identifies which Helm chart directories require rendering and sets workflow outputs."
       exit 0
       ;;
@@ -49,6 +54,10 @@ if [ ! -d "${MAIN_DIR}" ]; then
   fi
 fi
 
+if [ -n "${MANIFEST_DIR}" ] && [ -d "${MANIFEST_DIR}" ]; then
+  MANIFEST_DIR="$(cd "${MANIFEST_DIR}" && pwd)"
+fi
+
 pushd "${MAIN_DIR}" > /dev/null
 
 if [[ "${RENDER_ALL}" == "true" ]]; then
@@ -66,24 +75,39 @@ fi
 
 RENDER_DIR=$(echo "${RENDER_DIR}" | xargs)
 
-KARGO_VALUES="clusters/${CLUSTER}/helm/kargo/values.yaml"
-if [ -n "${RENDER_DIR}" ] && [ -f "${KARGO_VALUES}" ] && command -v yq >/dev/null 2>&1; then
-  KARGO_APPS=$(yq -r '(.gitops.apps // [])[].name' "${KARGO_VALUES}" 2>/dev/null || true)
-  if [ -n "${KARGO_APPS}" ]; then
-    FILTERED_DIR=()
-    SKIPPED_KARGO=()
-    for D in ${RENDER_DIR}; do
-      if grep -qxF "${D}" <<< "${KARGO_APPS}"; then
-        SKIPPED_KARGO+=("${D}")
-      else
-        FILTERED_DIR+=("${D}")
-      fi
-    done
-    if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
-      echo ">> Skipping Kargo-managed chart(s): ${SKIPPED_KARGO[*]}"
+if [[ "${RENDER_ALL}" != "true" ]] && [ -n "${RENDER_DIR}" ] && [ -n "${MANIFEST_DIR}" ] && [ -d "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests" ]; then
+  FILTERED_DIR=()
+  BOOTSTRAP_CHARTS=()
+  DELETED_CHARTS=()
+  SKIPPED_KARGO=()
+
+  for D in ${RENDER_DIR}; do
+    HAS_CHART=false
+    [ -f "clusters/${CLUSTER}/helm/${D}/Chart.yaml" ] && HAS_CHART=true
+    HAS_MANIFEST=false
+    [ -d "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests/${D}" ] && HAS_MANIFEST=true
+
+    if [[ "${HAS_CHART}" == "true" && "${HAS_MANIFEST}" == "false" ]]; then
+      FILTERED_DIR+=("${D}")
+      BOOTSTRAP_CHARTS+=("${D}")
+    elif [[ "${HAS_CHART}" == "false" && "${HAS_MANIFEST}" == "true" ]]; then
+      FILTERED_DIR+=("${D}")
+      DELETED_CHARTS+=("${D}")
+    else
+      SKIPPED_KARGO+=("${D}")
     fi
-    RENDER_DIR="${FILTERED_DIR[*]:-}"
+  done
+
+  if [ ${#BOOTSTRAP_CHARTS[@]} -gt 0 ]; then
+    echo ">> Bootstrapping new chart(s): ${BOOTSTRAP_CHARTS[*]}"
   fi
+  if [ ${#DELETED_CHARTS[@]} -gt 0 ]; then
+    echo ">> Pruning deleted chart(s): ${DELETED_CHARTS[*]}"
+  fi
+  if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
+    echo ">> Skipping Kargo-managed chart(s): ${SKIPPED_KARGO[*]}"
+  fi
+  RENDER_DIR="${FILTERED_DIR[*]:-}"
 fi
 
 if [ -n "${RENDER_DIR}" ]; then
