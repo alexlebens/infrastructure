@@ -1,0 +1,836 @@
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: houndarr
+  labels:
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  namespace: houndarr
+
+
+
+
+
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: houndarr-data
+  labels:
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  namespace: houndarr
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: houndarr
+  labels:
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    app.kubernetes.io/service: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  namespace: houndarr
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8877
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/name: houndarr
+
+
+
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: houndarr
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  namespace: houndarr
+spec:
+  revisionHistoryLimit: 3
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: houndarr
+      app.kubernetes.io/name: houndarr
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: houndarr
+        app.kubernetes.io/name: houndarr
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: houndarr
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: PUID
+            value: "1000"
+          - name: PGID
+            value: "1000"
+          - name: HOUNDARR_AUTH_MODE
+            value: proxy
+          - name: HOUNDARR_AUTH_PROXY_HEADER
+            value: X-Forwarded-User
+          - name: HOUNDARR_SECURE_COOKIES
+            value: "true"
+          - name: HOUNDARR_TRUSTED_PROXIES
+            value: 127.0.0.1,10.96.0.0/12,10.244.0.0/16
+          image: ghcr.io/av1155/houndarr:v1.13.4@sha256:7cc39608c658dc140a11d0e154ba446e4da52550dc7d323db5af746ba4617003
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8877
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8877
+          resources:
+            requests:
+              cpu: 40m
+              memory: 195Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /data
+            name: data
+          - mountPath: /tmp
+            name: tmp
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:8877
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_SET_XAUTHREQUEST
+            value: "true"
+          - name: OAUTH2_PROXY_PASS_USER_HEADERS
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          envFrom:
+          - secretRef:
+              name: houndarr-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+          name: oauth
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 4180
+          resources:
+            requests:
+              cpu: 1m
+              memory: 15Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: houndarr-data
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: houndarr/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: houndarr-oauth-proxy
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: houndarr-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/houndarr
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/houndarr
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/houndarr
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: houndarr-data-backup-secret-a
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/houndarr/houndarr-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: houndarr-data-backup-secret-c
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/houndarr/houndarr-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: houndarr-data-backup-secret-d
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/houndarr/houndarr-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: houndarr
+  labels:
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  annotations:
+    gethomepage.dev/description: Houndarr
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Content
+    gethomepage.dev/icon: sh-houndarr.webp
+    gethomepage.dev/name: Media Quality Searching
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://houndarr.houndarr:80
+    gethomepage.dev/weight: "250"
+  namespace: houndarr
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "houndarr.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: houndarr
+          namespace: houndarr
+          port: 4180
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: houndarr/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: houndarr
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Houndarr"
+  launchUrl: https://houndarr.alexlebens.dev
+  description: "Media searches & discovery."
+  callbackUrls:
+    - https://houndarr.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+  clientID: 64B382F9-82A1-427E-9800-47C042BA1F68
+  clientSecretRef:
+    name: houndarr-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/houndarr.webp
+
+---
+# Source: houndarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-houndarr-http-2xx
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-houndarr-http-2xx
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://houndarr.houndarr:80/api/health
+
+---
+# Source: houndarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-houndarr-http-2xx
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-houndarr-http-2xx
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://houndarr.alexlebens.dev
+
+---
+# Source: houndarr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-houndarr-http-2xx
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-houndarr-http-2xx
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://houndarr.alexlebens.dev
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: houndarr-data-backup
+  namespace: houndarr
+  labels:
+    app.kubernetes.io/name: houndarr-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="houndarr", phase="Failed", pod=~"volsync-.*houndarr-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="houndarr", owner_kind="Job", owner_name=~"volsync-.*houndarr-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: houndarr-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'houndarr-data'.
+              Target: houndarr-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="houndarr-data-backup-source-a", obj_namespace="houndarr"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="houndarr", job_name=~"volsync-.*houndarr-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: houndarr-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'houndarr-data' has not completed successfully in 36h (schedule: '55 8 * * *').
+              Target: houndarr-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="houndarr-data-backup-source-c", obj_namespace="houndarr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="houndarr", job_name=~"volsync-.*houndarr-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: houndarr-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'houndarr-data' has not completed successfully in 8d (schedule: '40 10 * * 3').
+              Target: houndarr-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="houndarr-data-backup-source-d", obj_namespace="houndarr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="houndarr", job_name=~"volsync-.*houndarr-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: houndarr-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'houndarr-data' has not completed successfully in 8d (schedule: '40 9 * * 3').
+              Target: houndarr-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: houndarr-data-backup-source-a
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-source-a
+spec:
+  sourcePVC: houndarr-data
+  trigger:
+    schedule: 55 8 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: houndarr-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: houndarr-data-backup-source-c
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-source-c
+spec:
+  sourcePVC: houndarr-data
+  trigger:
+    schedule: 40 10 * * 3
+  restic:
+    pruneIntervalDays: 6
+    repository: houndarr-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: houndarr/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: houndarr-data-backup-source-d
+  namespace: houndarr
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr-data-backup-source-d
+spec:
+  sourcePVC: houndarr-data
+  trigger:
+    schedule: 40 9 * * 3
+  restic:
+    pruneIntervalDays: 34
+    repository: houndarr-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: houndarr/charts/houndarr/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: houndarr
+  labels:
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: houndarr
+    helm.sh/chart: houndarr-5.3.0
+  namespace: houndarr
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - houndarr
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: houndarr
+      app.kubernetes.io/name: houndarr
+      app.kubernetes.io/instance: houndarr
+  endpoints:
+    - port: oauth-metrics
+
+
+
+
+  
+
+  
+
+---
+# Source: houndarr/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: houndarr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: houndarr
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: houndarr
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "houndarr"
+            - name: namespace
+              value: "houndarr"
+            - name: argocdApp
+              value: "houndarr"
+
+---
+# Source: houndarr/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: houndarr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: houndarr
+    app.kubernetes.io/instance: houndarr
+    app.kubernetes.io/part-of: houndarr
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/houndarr

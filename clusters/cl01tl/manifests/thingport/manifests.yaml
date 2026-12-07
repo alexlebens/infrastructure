@@ -1,0 +1,1776 @@
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: thingport
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+
+
+
+
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: thingport-storage
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "20Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: flaresolverr
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    app.kubernetes.io/service: flaresolverr
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8191
+      targetPort: 8191
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: flaresolverr
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/name: thingport
+
+  
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: thingport
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    app.kubernetes.io/service: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/name: thingport
+
+  
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    app.kubernetes.io/service: backend
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: backend
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/name: thingport
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thingport-backend
+  labels:
+    app.kubernetes.io/controller: backend
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: backend
+      app.kubernetes.io/instance: thingport
+      app.kubernetes.io/name: thingport
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: backend
+        app.kubernetes.io/instance: thingport
+        app.kubernetes.io/name: thingport
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thingport
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - npx prisma migrate deploy && exec node dist/server.js
+          command:
+          - /bin/sh
+          - -c
+          env:
+          - name: HOME
+            value: /tmp
+          - name: NPM_CONFIG_CACHE
+            value: /tmp/.npm
+          - name: PUID
+            value: "1000"
+          - name: PGID
+            value: "1000"
+          - name: API_PORT
+            value: "8000"
+          - name: PUBLIC_URL
+            value: https://thingport.alexlebens.dev
+          - name: CORS_ORIGINS
+            value: https://thingport.alexlebens.dev
+          - name: FILE_STORAGE
+            value: /app/storage
+          - name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                key: uri
+                name: thingport-postgres-cluster-app
+          - name: AUTH_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: AUTH_SECRET
+                name: thingport-config
+          - name: AUTH_TOKEN_TTL
+            value: "43200"
+          - name: FLARESOLVERR_URL
+            value: http://flaresolverr:8191/v1
+          - name: SMTP_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: SMTP_PORT
+            value: "25"
+          - name: SMTP_SECURE
+            value: "false"
+          - name: SMTP_FROM
+            value: Thingport <no-reply@alexlebens.dev>
+          image: ghcr.io/tautvydasderzinskas/thingport-backend:1.8.0@sha256:473e7d2bfa691db14624160cbb9e10bc1b6d0b2dc06c9bea3ef528306176b8e3
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 8000
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 8000
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /api/health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /app/storage
+            name: storage
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: storage
+          persistentVolumeClaim:
+            claimName: thingport-storage
+        - emptyDir: {}
+          name: tmp
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thingport-flaresolverr
+  labels:
+    app.kubernetes.io/controller: flaresolverr
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: flaresolverr
+      app.kubernetes.io/instance: thingport
+      app.kubernetes.io/name: thingport
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: flaresolverr
+        app.kubernetes.io/instance: thingport
+        app.kubernetes.io/name: thingport
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thingport
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: LOG_LEVEL
+            value: info
+          - name: TZ
+            value: America/Chicago
+          image: flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /
+              port: 8191
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /
+              port: 8191
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 40Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thingport-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  namespace: thingport
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: thingport
+      app.kubernetes.io/name: thingport
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: thingport
+        app.kubernetes.io/name: thingport
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thingport
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - image: ghcr.io/tautvydasderzinskas/thingport-frontend:1.8.0@sha256:7220534438b55a0cebf453e79891861f02ece96ba5362e3d99d83b3ae7004287
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 15Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+              - NET_BIND_SERVICE
+              - SETGID
+              - SETUID
+              - CHOWN
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /var/cache/nginx
+            name: nginx-cache
+          - mountPath: /var/run
+            name: nginx-run
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: nginx-cache
+        - emptyDir: {}
+          name: nginx-run
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: thingport/charts/postgres-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: thingport-postgres-cluster
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql-standard-trixie
+    major: 19
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 20m
+      memory: 128Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 128MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: false
+      parameters:
+        barmanObjectName: thingport-postgres-backup
+        serverName: thingport-postgres-pg19-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: thingport-postgres-pg19-backup-1
+  externalClusters:
+    - name: thingport-postgres-pg19-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: thingport-postgres-recovery
+          serverName: thingport-postgres-pg19-backup-1
+---
+# Source: thingport/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-oidc-secret
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/thingport
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/thingport
+        property: clientSecret
+
+---
+# Source: thingport/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-postgres-backup-secret
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-backup-secret
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: thingport/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-postgres-recovery-secret
+  namespace: thingport
+  labels:
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-postgres-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-storage-backup-secret-a
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/thingport/thingport-storage"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-storage-backup-secret-c
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/thingport/thingport-storage"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-storage-backup-secret-d
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/thingport/thingport-storage"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: thingport/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: thingport-config
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-config
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: AUTH_SECRET
+      remoteRef:
+        key: /cl01tl/thingport/config
+        property: AUTH_SECRET
+
+---
+# Source: thingport/charts/thingport/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: thingport
+  labels:
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: thingport-5.3.0
+  annotations:
+    gethomepage.dev/description: 3D Model Library
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Analysis
+    gethomepage.dev/icon: https://raw.githubusercontent.com/TautvydasDerzinskas/Thingport/develop/frontend/src/assets/logos/thingport-icon-color.svg
+    gethomepage.dev/name: Thingport
+    gethomepage.dev/siteMonitor: http://thingport.thingport:80
+    gethomepage.dev/weight: "150"
+  namespace: thingport
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "thingport.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: thingport
+          namespace: thingport
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: thingport/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: thingport-postgres-backup
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/thingport/thingport-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: thingport-postgres-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: thingport-postgres-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: thingport-postgres-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: thingport/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: thingport-postgres-recovery
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-recovery
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/thingport/thingport-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: thingport-postgres-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: thingport-postgres-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: thingport-postgres-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: thingport/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: thingport
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Thingport"
+  launchUrl: https://thingport.alexlebens.dev
+  description: "Personal 3D model library."
+  callbackUrls:
+    - https://thingport.alexlebens.dev/api/auth/oidc/alexauth/callback
+    - https://thingport.alexlebens.dev/oidc-callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 7510B48D-6161-E88F-CD7B-1A2A2DBC161E
+  clientSecretRef:
+    name: thingport-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://raw.githubusercontent.com/TautvydasDerzinskas/Thingport/develop/frontend/src/assets/logos/thingport-icon-color.svg
+
+---
+# Source: thingport/charts/postgres-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: thingport-postgres-cluster
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: thingport-postgres-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: thingport/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-thingport-http-2xx
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-thingport-http-2xx
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://thingport.thingport:80
+
+---
+# Source: thingport/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-thingport-http-2xx
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-thingport-http-2xx
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://thingport.alexlebens.dev
+
+---
+# Source: thingport/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-thingport-http-2xx
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-thingport-http-2xx
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://thingport.alexlebens.dev
+
+---
+# Source: thingport/charts/postgres-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: thingport-postgres-alert-rules
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-alert-rules
+    cnpg.io/cluster: thingport-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/thingport-postgres
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="thingport"} - cnpg_pg_replication_is_wal_receiver_up{namespace="thingport"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="thingport"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="thingport"} - cnpg_pg_replication_is_wal_receiver_up{namespace="thingport"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="thingport"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="thingport",pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "thingport/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="thingport",pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "thingport/thingport-postgres-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="thingport", persistentvolumeclaim=~"thingport-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="thingport",pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="thingport",pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="thingport",pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "thingport/thingport-postgres-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="thingport", pod=~"thingport-postgres-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: thingport
+            cnpg_cluster: thingport-postgres-cluster
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: thingport-storage-backup
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-storage-backup
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="thingport", phase="Failed", pod=~"volsync-.*thingport-storage-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="thingport", owner_kind="Job", owner_name=~"volsync-.*thingport-storage-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: thingport-storage
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'thingport-storage'.
+              Target: thingport-storage-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="thingport-storage-backup-source-a", obj_namespace="thingport"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="thingport", job_name=~"volsync-.*thingport-storage-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: thingport-storage
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'thingport-storage' has not completed successfully in 36h (schedule: '20 12 * * *').
+              Target: thingport-storage-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="thingport-storage-backup-source-c", obj_namespace="thingport"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="thingport", job_name=~"volsync-.*thingport-storage-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: thingport-storage
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'thingport-storage' has not completed successfully in 8d (schedule: '10 11 * * 2').
+              Target: thingport-storage-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="thingport-storage-backup-source-d", obj_namespace="thingport"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="thingport", job_name=~"volsync-.*thingport-storage-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: thingport-storage
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'thingport-storage' has not completed successfully in 8d (schedule: '10 10 * * 2').
+              Target: thingport-storage-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: thingport-storage-backup-source-a
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-source-a
+spec:
+  sourcePVC: thingport-storage
+  trigger:
+    schedule: 20 12 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: thingport-storage-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: thingport-storage-backup-source-c
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-source-c
+spec:
+  sourcePVC: thingport-storage
+  trigger:
+    schedule: 10 11 * * 2
+  restic:
+    pruneIntervalDays: 6
+    repository: thingport-storage-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: thingport/charts/volsync-target-storage/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: thingport-storage-backup-source-d
+  namespace: thingport
+  labels:
+    helm.sh/chart: volsync-target-storage-5.0.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thingport-storage-backup-source-d
+spec:
+  sourcePVC: thingport-storage
+  trigger:
+    schedule: 10 10 * * 2
+  restic:
+    pruneIntervalDays: 34
+    repository: thingport-storage-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: thingport/charts/postgres-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: thingport-postgres-scheduled-backup
+  namespace: thingport
+  labels:
+    app.kubernetes.io/name: thingport-postgres-scheduled-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 55 7 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: thingport-postgres-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: thingport-postgres-backup
+
+---
+# Source: thingport/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: thingport
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: thingport
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: thingport
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "thingport"
+            - name: namespace
+              value: "thingport"
+            - name: argocdApp
+              value: "thingport"
+
+---
+# Source: thingport/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: thingport
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: thingport
+    app.kubernetes.io/instance: thingport
+    app.kubernetes.io/part-of: thingport
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/thingport

@@ -1,0 +1,3959 @@
+---
+# Source: version-checker/charts/version-checker/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: version-checker
+    helm.sh/chart: version-checker-5.3.0
+  namespace: version-checker
+
+
+
+
+
+---
+# Source: version-checker/templates/cluster-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+---
+# Source: version-checker/templates/cluster-role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: version-checker
+subjects:
+  - kind: ServiceAccount
+    name: version-checker
+    namespace: version-checker
+
+---
+# Source: version-checker/charts/version-checker/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/service: version-checker
+    helm.sh/chart: version-checker-5.3.0
+  namespace: version-checker
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/name: version-checker
+
+
+
+---
+# Source: version-checker/charts/version-checker/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: version-checker
+    helm.sh/chart: version-checker-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: version-checker
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: version-checker
+      app.kubernetes.io/name: version-checker
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: version-checker
+        app.kubernetes.io/name: version-checker
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: version-checker
+      automountServiceAccountToken: true
+      securityContext: 
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - --metrics-serving-address=0.0.0.0:8080
+          - --test-all-containers=true
+          - --image-cache-timeout=24h
+          - --requeue-duration=24h
+          - --cache-sync-period=24h
+          - --kube-channel=stable
+          - --kube-interval=24h
+          - --graceful-shutdown-timeout=30s
+          - --log-level=info
+          env:
+          - name: TZ
+            value: America/Chicago
+          - name: GOMEMLIMIT
+            value: 900MiB
+          envFrom:
+          - secretRef:
+              name: version-checker-dockerhub
+          - secretRef:
+              name: version-checker-ghcr
+          image: quay.io/jetstack/version-checker:v0.12.0@sha256:19c919de162659c0a7568ff175977e658218d2d1158edb0b5d1dfbdd55b27db7
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: version-checker/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: version-checker-dockerhub
+  namespace: version-checker
+  labels:
+    app.kubernetes.io/name: version-checker-dockerhub
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    name: version-checker-dockerhub
+    creationPolicy: Owner
+  data:
+    - secretKey: VERSION_CHECKER_DOCKER_USERNAME
+      remoteRef:
+        key: /dockerhub/tokens/diun
+        property: username
+    - secretKey: VERSION_CHECKER_DOCKER_PASSWORD
+      remoteRef:
+        key: /dockerhub/tokens/diun
+        property: token
+
+
+---
+# Source: version-checker/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: version-checker-ghcr
+  namespace: version-checker
+  labels:
+    app.kubernetes.io/name: version-checker-ghcr
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    name: version-checker-ghcr
+    creationPolicy: Owner
+  data:
+    - secretKey: VERSION_CHECKER_GHCR_TOKEN
+      remoteRef:
+        key: /github/version-checker-cl01tl
+        property: token
+
+---
+# Source: version-checker/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: version-checker
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-platform
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Unique (image, current_version, latest_version) workloads behind upstream latest matching active filters",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 1
+                  },
+                  {
+                    "color": "orange",
+                    "value": 10
+                  },
+                  {
+                    "color": "red",
+                    "value": 25
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 0,
+            "y": 0
+          },
+          "id": 1,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:info{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Unique Outdated Images",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Unique outdated images with a new major SemVer version available",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 1
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 4,
+            "y": 0
+          },
+          "id": 2,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:type{update_type=\"major\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Major Updates",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Unique outdated images with a new minor SemVer version available",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "orange",
+                    "value": 1
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 8,
+            "y": 0
+          },
+          "id": 3,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:type{update_type=\"minor\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Minor Updates",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Unique outdated images with a new patch SemVer version available",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 1
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 12,
+            "y": 0
+          },
+          "id": 4,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:type{update_type=\"patch\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Patch Updates",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Unique outdated images on non-SemVer tags or same-tag SHA256 digest changes",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "blue",
+                    "value": 1
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 16,
+            "y": 0
+          },
+          "id": 5,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:type{update_type=\"digest\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Digest Drift",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Total unique (image, current_version) container images scanned by version-checker",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "blue",
+                "mode": "fixed"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": 0
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 20,
+            "y": 0
+          },
+          "id": 6,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version) (version_checker_is_latest_version{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) or vector(0)",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Unique Tracked Images",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Deduplicated view showing 1 row per unique outdated (image, current_version, latest_version) with affected namespace and container counts",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Image"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 300
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Update Type"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "mode": "basic",
+                      "type": "color-background"
+                    }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "digest": {
+                            "color": "blue",
+                            "text": "digest"
+                          },
+                          "major": {
+                            "color": "red",
+                            "text": "major"
+                          },
+                          "minor": {
+                            "color": "orange",
+                            "text": "minor"
+                          },
+                          "patch": {
+                            "color": "#EAB839",
+                            "text": "patch"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespaces"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Containers"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Current Version"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 220
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Latest Version"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 220
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Image Built"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 155
+                  },
+                  {
+                    "id": "unit",
+                    "value": "dateTimeFromNow"
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Last Checked"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 140
+                  },
+                  {
+                    "id": "unit",
+                    "value": "dateTimeFromNow"
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 11,
+            "w": 24,
+            "x": 0,
+            "y": 4
+          },
+          "id": 23,
+          "options": {
+            "cellHeight": "sm",
+            "filterable": true,
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "Namespaces"
+              }
+            ]
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (image, current_version, latest_version, update_type) (max by (namespace, image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "((min by (image) (version_checker_image_timestamp{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) > 0) * 1000) * on(image) group_right() (count by (image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) * 0 + 1)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "C"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "(max by (image) (version_checker_last_checked{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) * 1000) * on(image) group_right() (count by (image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) * 0 + 1)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "D"
+            }
+          ],
+          "title": "Outdated Images \u2014 Unique Summary",
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Time 1": true,
+                  "Time 2": true,
+                  "Time 3": true,
+                  "Time 4": true
+                },
+                "indexByName": {
+                  "image": 0,
+                  "update_type": 1,
+                  "Value #B": 2,
+                  "Value #A": 3,
+                  "current_version": 4,
+                  "latest_version": 5,
+                  "Value #C": 6,
+                  "Value #D": 7
+                },
+                "renameByName": {
+                  "Value #A": "Containers",
+                  "Value #B": "Namespaces",
+                  "Value #C": "Image Built",
+                  "Value #D": "Last Checked",
+                  "current_version": "Current Version",
+                  "image": "Image",
+                  "latest_version": "Latest Version",
+                  "update_type": "Update Type"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Primary drift view showing all out-of-date containers with SemVer/digest classification, current vs latest versions, running image build age, and last check time",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespace"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 135
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Container"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 155
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Update Type"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "mode": "basic",
+                      "type": "color-background"
+                    }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "major": {
+                            "color": "red",
+                            "text": "major"
+                          },
+                          "minor": {
+                            "color": "orange",
+                            "text": "minor"
+                          },
+                          "patch": {
+                            "color": "#EAB839",
+                            "text": "patch"
+                          },
+                          "digest": {
+                            "color": "blue",
+                            "text": "digest"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Current Version"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 210
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Latest Version"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 210
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Image Built"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 155
+                  },
+                  {
+                    "id": "unit",
+                    "value": "dateTimeFromNow"
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Last Checked"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 140
+                  },
+                  {
+                    "id": "unit",
+                    "value": "dateTimeFromNow"
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 24,
+            "x": 0,
+            "y": 15
+          },
+          "id": 7,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": false,
+                "displayName": "Namespace"
+              }
+            ],
+            "filterable": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max by (namespace, container, image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "((min by (namespace, container, image) (version_checker_image_timestamp{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) > 0) * 1000) * on(namespace, container, image) group_left(current_version, latest_version, update_type) (topk by (namespace, container, image) (1, max by (namespace, container, image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) * 0 + 1)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "(max by (namespace, container, image) (version_checker_last_checked{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) * 1000) * on(namespace, container, image) group_left(current_version, latest_version, update_type) (topk by (namespace, container, image) (1, max by (namespace, container, image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) * 0 + 1)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "C"
+            }
+          ],
+          "title": "Outdated Container Images \u2014 Per Workload",
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Time 1": true,
+                  "Time 2": true,
+                  "Time 3": true,
+                  "Value #A": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "container": 1,
+                  "image": 2,
+                  "update_type": 3,
+                  "current_version": 4,
+                  "latest_version": 5,
+                  "Value #B": 6,
+                  "Value #C": 7
+                },
+                "renameByName": {
+                  "namespace": "Namespace",
+                  "container": "Container",
+                  "image": "Image",
+                  "update_type": "Update Type",
+                  "current_version": "Current Version",
+                  "latest_version": "Latest Version",
+                  "Value #B": "Image Built",
+                  "Value #C": "Last Checked"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Historical count of unique outdated images stacked by SemVer/digest category",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "normal"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 25
+          },
+          "id": 8,
+          "options": {
+            "legend": {
+              "calcs": ["lastNotNull", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (update_type) (max by (image, current_version, latest_version, update_type) (version_checker:outdated_image:type{update_type=~\"$update_type\", namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "{{update_type}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count(max by (image, current_version, latest_version) (version_checker:outdated_image:info{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}))",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "unique outdated",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Outdated Images Over Time by Update Type",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Firing and pending Alertmanager alerts filtered by update_type (major/minor/patch/digest) and image build-age tier (3d/7d/14d/30d)",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "State"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "mode": "basic",
+                      "type": "color-background"
+                    }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "firing": {
+                            "color": "red",
+                            "text": "firing"
+                          },
+                          "pending": {
+                            "color": "#EAB839",
+                            "text": "pending"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 85
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Severity"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "mode": "basic",
+                      "type": "color-background"
+                    }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "critical": {
+                            "color": "red",
+                            "text": "critical"
+                          },
+                          "warning": {
+                            "color": "orange",
+                            "text": "warning"
+                          },
+                          "info": {
+                            "color": "blue",
+                            "text": "info"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 95
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Age Tier"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 85
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Update Type"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 110
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "\u2014"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespace"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 125
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Container"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 140
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 25
+          },
+          "id": 9,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": false,
+                "displayName": "Severity"
+              }
+            ],
+            "filterable": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max by (alertname, alertstate, severity, update_type, age_tier, current_version, image) (ALERTS{alertname=~\"VersionChecker.*\", alertstate=~\"firing|pending\", image=~\"(?i).*($image).*\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Active Version Checker Alerts",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true
+                },
+                "indexByName": {
+                  "severity": 0,
+                  "alertstate": 1,
+                  "age_tier": 2,
+                  "update_type": 3,
+                  "current_version": 4,
+                  "image": 5,
+                  "alertname": 6
+                },
+                "renameByName": {
+                  "alertname": "Alert",
+                  "alertstate": "State",
+                  "severity": "Severity",
+                  "update_type": "Update Type",
+                  "age_tier": "Age Tier",
+                  "current_version": "Current Version",
+                  "image": "Image"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Counts of major, minor, patch, and digest drift per Kubernetes namespace alongside total tracked images",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespace"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 155
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Major"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Minor"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Patch"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Digest"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 80
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Tracked"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 90
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 33
+          },
+          "id": 10,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "Major"
+              }
+            ],
+            "filterable": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (namespace) (version_checker:outdated_image:type{update_type=\"major\", namespace=~\"$namespace\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (namespace) (version_checker:outdated_image:type{update_type=\"minor\", namespace=~\"$namespace\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (namespace) (version_checker:outdated_image:type{update_type=\"patch\", namespace=~\"$namespace\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "C"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (namespace) (version_checker:outdated_image:type{update_type=\"digest\", namespace=~\"$namespace\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "D"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "count by (namespace) (max by (namespace, container, image, current_version) (version_checker_is_latest_version{namespace=~\"$namespace\"}))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "E"
+            }
+          ],
+          "title": "Outdated Breakdown by Namespace",
+          "transformations": [
+            {
+              "id": "joinByField",
+              "options": {
+                "byField": "namespace",
+                "mode": "outer"
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Time 1": true,
+                  "Time 2": true,
+                  "Time 3": true,
+                  "Time 4": true,
+                  "Time 5": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "Value #A": 1,
+                  "Value #B": 2,
+                  "Value #C": 3,
+                  "Value #D": 4,
+                  "Value #E": 5
+                },
+                "renameByName": {
+                  "namespace": "Namespace",
+                  "Value #A": "Major",
+                  "Value #B": "Minor",
+                  "Value #C": "Patch",
+                  "Value #D": "Digest",
+                  "Value #E": "Tracked"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Container images that returned unavailable upstream or accumulated lookup failures in the last 24h",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespace"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 130
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Container"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 140
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Availability"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "mode": "basic",
+                      "type": "color-background"
+                    }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "0": {
+                            "color": "red",
+                            "text": "Unavailable"
+                          },
+                          "1": {
+                            "color": "green",
+                            "text": "Available"
+                          }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "24h Failures"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 115
+                  },
+                  {
+                    "id": "noValue",
+                    "value": "0"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 33
+          },
+          "id": 11,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "24h Failures"
+              }
+            ],
+            "filterable": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "min by (namespace, container, image) (version_checker_is_available{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"} == 0)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (namespace, container, image) (increase(version_checker_image_failures_total{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}[24h])) > 0",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "B"
+            }
+          ],
+          "title": "Unavailable Upstream Images & Lookup Failures",
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Time 1": true,
+                  "Time 2": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "container": 1,
+                  "image": 2,
+                  "Value #A": 3,
+                  "Value #B": 4
+                },
+                "renameByName": {
+                  "namespace": "Namespace",
+                  "container": "Container",
+                  "image": "Image",
+                  "Value #A": "Availability",
+                  "Value #B": "24h Failures"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Cluster Kubernetes version status vs upstream stable release channel",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "orange",
+                    "value": 0
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              },
+              "decimals": 0,
+              "noValue": "0",
+              "mappings": [
+                {
+                  "options": {
+                    "0": {
+                      "color": "orange",
+                      "text": "Behind Channel"
+                    },
+                    "1": {
+                      "color": "green",
+                      "text": "Latest"
+                    }
+                  },
+                  "type": "value"
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 0,
+            "y": 41
+          },
+          "id": 12,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value_and_name",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "version_checker_is_latest_kube_version",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "{{current_version}} (latest: {{latest_version}})",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Kubernetes Channel Status",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Age since image build timestamp of the oldest running tracked container matching filters",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 7776000
+                  },
+                  {
+                    "color": "orange",
+                    "value": 15552000
+                  }
+                ]
+              },
+              "decimals": 1,
+              "noValue": "\u2014",
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 6,
+            "x": 6,
+            "y": 41
+          },
+          "id": 13,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "value",
+            "wideLayout": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max(time() - (version_checker_image_timestamp{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"} > 0))",
+              "format": "time_series",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Oldest Running Image Build Age",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Per-minute rate of failed upstream registry image checks across all tracked containers",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 12,
+            "x": 0,
+            "y": 45
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": ["lastNotNull", "mean", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(rate(version_checker_image_failures_total{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}[$__rate_interval])) * 60",
+              "format": "time_series",
+              "instant": false,
+              "legendFormat": "failures / min",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Image Lookup Failure Rate",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${DS_LOKI}"
+          },
+          "description": "Real-time logs from the version-checker controller in namespace version-checker",
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 12,
+            "y": 41
+          },
+          "id": 15,
+          "options": {
+            "dedupStrategy": "none",
+            "enableLogDetails": true,
+            "prettifyLogMessage": false,
+            "showCommonLabels": false,
+            "showLabels": false,
+            "showLevel": true,
+            "showTime": true,
+            "sortOrder": "Descending",
+            "wrapLogMessage": true
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "${DS_LOKI}"
+              },
+              "direction": "backward",
+              "editorMode": "code",
+              "expr": "{namespace=\"version-checker\"}",
+              "queryType": "range",
+              "refId": "A"
+            }
+          ],
+          "title": "Version Checker Controller Logs",
+          "type": "logs"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Running containers missing from version_checker_is_latest_version (excluding intentional opt-outs and Talos control-plane static pods)",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Namespace"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 135
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Container"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 145
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 50
+          },
+          "id": 24,
+          "options": {
+            "cellHeight": "sm",
+            "filterable": true,
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": false,
+                "displayName": "Namespace"
+              }
+            ]
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max by (namespace, container, image_spec) ((kube_pod_container_info{namespace=~\"$namespace\", image_spec=~\"(?i).*($image).*\", image_spec!~\"^(harbor\\\\.alexlebens\\\\.dev|docker\\\\.elastic\\\\.co|dock\\\\.mau\\\\.dev)/.*|registry\\\\.k8s\\\\.io/kube-(apiserver|controller-manager|scheduler):.*\", pod!~\"^(loki-canary-|cilium-envoy-|blog-|docs-|elastic-operator-|elasticsearch-tubearchivist-|mautrix-).*\"} and on (namespace, pod) (kube_pod_status_phase{phase=\"Running\"} == 1)) unless on (namespace, pod, container) version_checker_is_latest_version)",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Untracked Running Containers (False-Negative Guard)",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "container": 1,
+                  "image_spec": 2
+                },
+                "renameByName": {
+                  "namespace": "Namespace",
+                  "container": "Container",
+                  "image_spec": "Image"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Tracked images using a variant/build suffix (- or _) without match-regex.version-checker.io, causing version-checker to skip suffixed upstream tags",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Current Version"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 210
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Latest Picked"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 185
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 50
+          },
+          "id": 25,
+          "options": {
+            "cellHeight": "sm",
+            "filterable": true,
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": false,
+                "displayName": "Image"
+              }
+            ]
+          },
+          "pluginVersion": "13.2.3",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "max by (image, current_version, latest_version) (version_checker_is_latest_version{namespace=~\"$namespace\", image=~\"(?i).*($image).*\", current_version=~\"^[^@]*[-_][^@]*(@sha256:.*)?$\", latest_version!~\"^[^@]*[-_][^@]*(@sha256:.*)?$\"})",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "Suffixed Tags Missing match-regex",
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true
+                },
+                "indexByName": {
+                  "image": 0,
+                  "current_version": 1,
+                  "latest_version": 2
+                },
+                "renameByName": {
+                  "image": "Image",
+                  "current_version": "Current Version",
+                  "latest_version": "Latest Picked"
+                }
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "collapsed": true,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 58
+          },
+          "id": 100,
+          "panels": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Count of running container images currently marked unavailable in upstream registries",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": 0
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "decimals": 0,
+                  "noValue": "0"
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 4,
+                "w": 8,
+                "x": 0,
+                "y": 59
+              },
+              "id": 16,
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "orientation": "auto",
+                "percentChangeColorMode": "standard",
+                "reduceOptions": {
+                  "calcs": ["lastNotNull"],
+                  "fields": "",
+                  "values": false
+                },
+                "showPercentChange": false,
+                "textMode": "value",
+                "wideLayout": true
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "count(min by (namespace, container, image) (version_checker_is_available == 0)) or vector(0)",
+                  "format": "time_series",
+                  "instant": true,
+                  "legendFormat": "__auto",
+                  "range": false,
+                  "refId": "A"
+                }
+              ],
+              "title": "Unavailable Images",
+              "type": "stat"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Concurrent HTTP registry queries currently executing",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "fixedColor": "blue",
+                    "mode": "fixed"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "blue",
+                        "value": 0
+                      }
+                    ]
+                  },
+                  "decimals": 0,
+                  "noValue": "0"
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 4,
+                "w": 8,
+                "x": 8,
+                "y": 59
+              },
+              "id": 17,
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "orientation": "auto",
+                "percentChangeColorMode": "standard",
+                "reduceOptions": {
+                  "calcs": ["lastNotNull"],
+                  "fields": "",
+                  "values": false
+                },
+                "showPercentChange": false,
+                "textMode": "value",
+                "wideLayout": true
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "sum(http_client_in_flight_requests{job=\"version-checker\"}) or vector(0)",
+                  "format": "time_series",
+                  "instant": true,
+                  "legendFormat": "__auto",
+                  "range": false,
+                  "refId": "A"
+                }
+              ],
+              "title": "In-Flight Registry Requests",
+              "type": "stat"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Prometheus up status for version-checker service",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "red",
+                        "value": 0
+                      },
+                      {
+                        "color": "green",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "decimals": 0,
+                  "noValue": "0",
+                  "mappings": [
+                    {
+                      "options": {
+                        "0": {
+                          "color": "red",
+                          "text": "Down"
+                        },
+                        "1": {
+                          "color": "green",
+                          "text": "Up"
+                        }
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 4,
+                "w": 8,
+                "x": 16,
+                "y": 59
+              },
+              "id": 18,
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "orientation": "auto",
+                "percentChangeColorMode": "standard",
+                "reduceOptions": {
+                  "calcs": ["lastNotNull"],
+                  "fields": "",
+                  "values": false
+                },
+                "showPercentChange": false,
+                "textMode": "value",
+                "wideLayout": true
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "max(up{job=\"version-checker\"}) or vector(0)",
+                  "format": "time_series",
+                  "instant": true,
+                  "legendFormat": "__auto",
+                  "range": false,
+                  "refId": "A"
+                }
+              ],
+              "title": "Controller Scrape Health",
+              "type": "stat"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Outbound registry API request rate grouped by registry domain and HTTP status text",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "axisBorderShow": false,
+                    "axisCenteredZero": false,
+                    "axisColorMode": "text",
+                    "axisLabel": "",
+                    "axisPlacement": "auto",
+                    "barAlignment": 0,
+                    "barWidthFactor": 0.6,
+                    "drawStyle": "line",
+                    "fillOpacity": 15,
+                    "gradientMode": "none",
+                    "hideFrom": {
+                      "legend": false,
+                      "tooltip": false,
+                      "viz": false
+                    },
+                    "insertNulls": false,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "pointSize": 5,
+                    "scaleDistribution": {
+                      "type": "linear"
+                    },
+                    "showPoints": "never",
+                    "spanNulls": false,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    },
+                    "thresholdsStyle": {
+                      "mode": "off"
+                    }
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": 0
+                      }
+                    ]
+                  },
+                  "unit": "reqps",
+                  "decimals": 3
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 63
+              },
+              "id": 19,
+              "options": {
+                "legend": {
+                  "calcs": ["lastNotNull", "max"],
+                  "displayMode": "table",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "desc"
+                }
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "sum by (domain, code) (rate(http_client_requests_total{job=\"version-checker\"}[$__rate_interval]))",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "{{domain}} ({{code}})",
+                  "range": true,
+                  "refId": "A"
+                }
+              ],
+              "title": "Registry HTTP Requests by Domain & Status",
+              "type": "timeseries"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Average HTTP client request duration by registry domain and image lookup duration",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "axisBorderShow": false,
+                    "axisCenteredZero": false,
+                    "axisColorMode": "text",
+                    "axisLabel": "",
+                    "axisPlacement": "auto",
+                    "barAlignment": 0,
+                    "barWidthFactor": 0.6,
+                    "drawStyle": "line",
+                    "fillOpacity": 15,
+                    "gradientMode": "none",
+                    "hideFrom": {
+                      "legend": false,
+                      "tooltip": false,
+                      "viz": false
+                    },
+                    "insertNulls": false,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "pointSize": 5,
+                    "scaleDistribution": {
+                      "type": "linear"
+                    },
+                    "showPoints": "never",
+                    "spanNulls": false,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    },
+                    "thresholdsStyle": {
+                      "mode": "off"
+                    }
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": 0
+                      }
+                    ]
+                  },
+                  "unit": "s",
+                  "decimals": 3
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 63
+              },
+              "id": 20,
+              "options": {
+                "legend": {
+                  "calcs": ["lastNotNull", "max"],
+                  "displayMode": "table",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "desc"
+                }
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "avg by (domain) (http_client_request_duration_seconds{job=\"version-checker\"})",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "HTTP {{domain}}",
+                  "range": true,
+                  "refId": "A"
+                },
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "max(version_checker_image_lookup_duration)",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "Max Image Lookup",
+                  "range": true,
+                  "refId": "B"
+                },
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "avg(version_checker_image_lookup_duration)",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "Avg Image Lookup",
+                  "range": true,
+                  "refId": "C"
+                }
+              ],
+              "title": "Registry HTTP & Lookup Latency",
+              "type": "timeseries"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Resident set size (RSS) and Go heap allocations for version-checker",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "axisBorderShow": false,
+                    "axisCenteredZero": false,
+                    "axisColorMode": "text",
+                    "axisLabel": "",
+                    "axisPlacement": "auto",
+                    "barAlignment": 0,
+                    "barWidthFactor": 0.6,
+                    "drawStyle": "line",
+                    "fillOpacity": 15,
+                    "gradientMode": "none",
+                    "hideFrom": {
+                      "legend": false,
+                      "tooltip": false,
+                      "viz": false
+                    },
+                    "insertNulls": false,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "pointSize": 5,
+                    "scaleDistribution": {
+                      "type": "linear"
+                    },
+                    "showPoints": "never",
+                    "spanNulls": false,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    },
+                    "thresholdsStyle": {
+                      "mode": "off"
+                    }
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": 0
+                      }
+                    ]
+                  },
+                  "unit": "bytes",
+                  "decimals": 1
+                },
+                "overrides": []
+              },
+              "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 70
+              },
+              "id": 21,
+              "options": {
+                "legend": {
+                  "calcs": ["lastNotNull", "max"],
+                  "displayMode": "table",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "desc"
+                }
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "process_resident_memory_bytes{job=\"version-checker\"}",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "Process RSS",
+                  "range": true,
+                  "refId": "A"
+                },
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "go_memstats_alloc_bytes{job=\"version-checker\"}",
+                  "format": "time_series",
+                  "instant": false,
+                  "legendFormat": "Go Heap Alloc",
+                  "range": true,
+                  "refId": "B"
+                }
+              ],
+              "title": "Controller Memory Footprint",
+              "type": "timeseries"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "description": "Complete list of all containers scanned by version-checker (up-to-date and outdated)",
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": 0
+                      }
+                    ]
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Namespace"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 120
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Container"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 130
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Status"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "mode": "basic",
+                          "type": "color-background"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "options": {
+                              "0": {
+                                "color": "orange",
+                                "text": "Outdated"
+                              },
+                              "1": {
+                                "color": "green",
+                                "text": "Latest"
+                              }
+                            },
+                            "type": "value"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 100
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Last Checked"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 135
+                      },
+                      {
+                        "id": "unit",
+                        "value": "dateTimeFromNow"
+                      },
+                      {
+                        "id": "noValue",
+                        "value": "\u2014"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 70
+              },
+              "id": 22,
+              "options": {
+                "cellHeight": "sm",
+                "showHeader": true,
+                "sortBy": [
+                  {
+                    "desc": false,
+                    "displayName": "Status"
+                  }
+                ],
+                "filterable": true
+              },
+              "pluginVersion": "13.2.3",
+              "targets": [
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "min by (namespace, container, image, current_version, latest_version) (version_checker_is_latest_version{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})",
+                  "format": "table",
+                  "instant": true,
+                  "legendFormat": "__auto",
+                  "range": false,
+                  "refId": "A"
+                },
+                {
+                  "datasource": {
+                    "type": "prometheus",
+                    "uid": "${DS_PROMETHEUS}"
+                  },
+                  "editorMode": "code",
+                  "expr": "(max by (namespace, container, image) (version_checker_last_checked{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"}) * 1000) * on(namespace, container, image) group_left(current_version, latest_version) (topk by (namespace, container, image) (1, min by (namespace, container, image, current_version, latest_version) (version_checker_is_latest_version{namespace=~\"$namespace\", image=~\"(?i).*($image).*\"})) * 0 + 1)",
+                  "format": "table",
+                  "instant": true,
+                  "legendFormat": "__auto",
+                  "range": false,
+                  "refId": "B"
+                }
+              ],
+              "title": "Full Tracked Container Inventory",
+              "transformations": [
+                {
+                  "id": "merge",
+                  "options": {}
+                },
+                {
+                  "id": "organize",
+                  "options": {
+                    "excludeByName": {
+                      "Time": true,
+                      "Time 1": true,
+                      "Time 2": true
+                    },
+                    "indexByName": {
+                      "namespace": 0,
+                      "container": 1,
+                      "image": 2,
+                      "Value #A": 3,
+                      "current_version": 4,
+                      "latest_version": 5,
+                      "Value #B": 6
+                    },
+                    "renameByName": {
+                      "namespace": "Namespace",
+                      "container": "Container",
+                      "image": "Image",
+                      "Value #A": "Status",
+                      "current_version": "Current Version",
+                      "latest_version": "Latest Version",
+                      "Value #B": "Last Checked"
+                    }
+                  }
+                }
+              ],
+              "type": "table"
+            }
+          ],
+          "title": "Controller & Registry Health",
+          "type": "row"
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["platform", "updates"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "current": {
+              "selected": true,
+              "text": "Loki",
+              "value": "loki"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Loki",
+            "multi": false,
+            "name": "DS_LOKI",
+            "options": [],
+            "query": "loki",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "allValue": ".*",
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(version_checker_is_latest_version, namespace)",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Namespace",
+            "multi": true,
+            "name": "namespace",
+            "options": [],
+            "query": {
+              "query": "label_values(version_checker_is_latest_version, namespace)",
+              "refId": "PrometheusVariableQueryEditor-VariableQuery"
+            },
+            "refresh": 1,
+            "regex": "",
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "allValue": ".*",
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Update Type",
+            "multi": true,
+            "name": "update_type",
+            "options": [
+              {
+                "selected": true,
+                "text": "All",
+                "value": "$__all"
+              },
+              {
+                "selected": false,
+                "text": "major",
+                "value": "major"
+              },
+              {
+                "selected": false,
+                "text": "minor",
+                "value": "minor"
+              },
+              {
+                "selected": false,
+                "text": "patch",
+                "value": "patch"
+              },
+              {
+                "selected": false,
+                "text": "digest",
+                "value": "digest"
+              }
+            ],
+            "query": "major,minor,patch,digest",
+            "skipUrlSync": false,
+            "type": "custom"
+          },
+          {
+            "current": {
+              "selected": true,
+              "text": "",
+              "value": ""
+            },
+            "hide": 0,
+            "label": "Image Filter",
+            "name": "image",
+            "options": [
+              {
+                "selected": true,
+                "text": "",
+                "value": ""
+              }
+            ],
+            "query": "",
+            "skipUrlSync": false,
+            "type": "textbox"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-24h",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Version Checker",
+      "uid": "version-checker",
+      "id": null
+    }
+
+
+---
+# Source: version-checker/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: version-checker
+  namespace: version-checker
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+spec:
+  groups:
+    - name: version-checker.recording
+      interval: 5m
+      rules:
+        - record: version_checker:outdated_image:info
+          expr: |-
+            max by (namespace, container, image, current_version, latest_version) (
+              version_checker_is_latest_version == 0
+              unless
+              version_checker_is_latest_version{
+                image=~"ghcr\\.io/(cloudnative-pg/(postgresql|postgis)|tensorchord/cloudnative-vectorchord)",
+                current_version=~".*-.*",
+                latest_version!~".*-.*"
+              }
+            )
+        - record: version_checker:outdated_image:type
+          labels:
+            update_type: major
+          expr: |-
+            (
+              max by (namespace, container, image, current_version, latest_version) (
+                label_replace(
+                  version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                  "maj", "$1", "current_version", "^v?([0-9]+)\\.[0-9]+.*"
+                )
+                unless on (namespace, container, image, current_version, latest_version, maj)
+                label_replace(
+                  version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                  "maj", "$1", "latest_version", "^v?([0-9]+)\\.[0-9]+.*"
+                )
+              )
+            ) * 0 + 1
+        - record: version_checker:outdated_image:type
+          labels:
+            update_type: minor
+          expr: |-
+            (
+              max by (namespace, container, image, current_version, latest_version) (
+                (
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "mm", "$1.$2", "current_version", "^v?([0-9]+)\\.([0-9]+).*"
+                  )
+                  unless on (namespace, container, image, current_version, latest_version, mm)
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "mm", "$1.$2", "latest_version", "^v?([0-9]+)\\.([0-9]+).*"
+                  )
+                )
+                and on (namespace, container, image, current_version, latest_version) (
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "maj", "$1", "current_version", "^v?([0-9]+)\\.[0-9]+.*"
+                  )
+                  and on (namespace, container, image, current_version, latest_version, maj)
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "maj", "$1", "latest_version", "^v?([0-9]+)\\.[0-9]+.*"
+                  )
+                )
+              )
+            ) * 0 + 1
+        - record: version_checker:outdated_image:type
+          labels:
+            update_type: patch
+          expr: |-
+            (
+              max by (namespace, container, image, current_version, latest_version) (
+                (
+                  label_replace(
+                    label_replace(
+                      version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                      "mmp", "$1.$2.0", "current_version", "^v?([0-9]+)\\.([0-9]+).*"
+                    ),
+                    "mmp", "$1.$2.$3", "current_version", "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+).*"
+                  )
+                  unless on (namespace, container, image, current_version, latest_version, mmp)
+                  label_replace(
+                    label_replace(
+                      version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                      "mmp", "$1.$2.0", "latest_version", "^v?([0-9]+)\\.([0-9]+).*"
+                    ),
+                    "mmp", "$1.$2.$3", "latest_version", "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+).*"
+                  )
+                )
+                and on (namespace, container, image, current_version, latest_version) (
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "mm", "$1.$2", "current_version", "^v?([0-9]+)\\.([0-9]+).*"
+                  )
+                  and on (namespace, container, image, current_version, latest_version, mm)
+                  label_replace(
+                    version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                    "mm", "$1.$2", "latest_version", "^v?([0-9]+)\\.([0-9]+).*"
+                  )
+                )
+              )
+            ) * 0 + 1
+        - record: version_checker:outdated_image:type
+          labels:
+            update_type: digest
+          expr: |-
+            (
+              max by (namespace, container, image, current_version, latest_version) (
+                version_checker:outdated_image:info{current_version!~"^v?[0-9]+\\.[0-9]+.*"}
+                or version_checker:outdated_image:info{latest_version!~"^v?[0-9]+\\.[0-9]+.*"}
+                or (
+                  label_replace(
+                    label_replace(
+                      version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                      "mmp", "$1.$2.0", "current_version", "^v?([0-9]+)\\.([0-9]+).*"
+                    ),
+                    "mmp", "$1.$2.$3", "current_version", "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+).*"
+                  )
+                  and on (namespace, container, image, current_version, latest_version, mmp)
+                  label_replace(
+                    label_replace(
+                      version_checker:outdated_image:info{current_version=~"^v?[0-9]+\\.[0-9]+.*", latest_version=~"^v?[0-9]+\\.[0-9]+.*"},
+                      "mmp", "$1.$2.0", "latest_version", "^v?([0-9]+)\\.([0-9]+).*"
+                    ),
+                    "mmp", "$1.$2.$3", "latest_version", "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+).*"
+                  )
+                )
+              )
+            ) * 0 + 1
+        - record: version_checker:outdated_image:age_seconds
+          expr: |-
+            (
+              time()
+              - min by (namespace, container, image) (version_checker_image_timestamp > 0)
+            )
+            * on (namespace, container, image) group_right()
+            (
+              max by (namespace, container, image, current_version, update_type) (
+                version_checker:outdated_image:type
+              ) * 0 + 1
+            )
+    - name: version-checker.alerts
+      interval: 5m
+      rules:
+        - alert: VersionCheckerImageOutdatedMajor
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="major"}) >= 604800) < 2592000
+          for: 1h
+          labels:
+            severity: warning
+            update_type: major
+            age_tier: 7d
+          annotations:
+            summary: Major image update available for {{ $labels.image }} (>7d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream major update available."
+        - alert: VersionCheckerImageOutdatedMajor
+          expr: max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="major"}) >= 2592000
+          for: 1h
+          labels:
+            severity: critical
+            update_type: major
+            age_tier: 30d
+          annotations:
+            summary: Major image update critically overdue for {{ $labels.image }} (>30d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream major update available."
+        - alert: VersionCheckerImageOutdatedMinor
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="minor"}) >= 604800) < 1209600
+          for: 1h
+          labels:
+            severity: info
+            update_type: minor
+            age_tier: 7d
+          annotations:
+            summary: Minor image update available for {{ $labels.image }} (>7d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream minor update available."
+        - alert: VersionCheckerImageOutdatedMinor
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="minor"}) >= 1209600) < 2592000
+          for: 1h
+          labels:
+            severity: warning
+            update_type: minor
+            age_tier: 14d
+          annotations:
+            summary: Minor image update overdue for {{ $labels.image }} (>14d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream minor update available."
+        - alert: VersionCheckerImageOutdatedMinor
+          expr: max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="minor"}) >= 2592000
+          for: 1h
+          labels:
+            severity: critical
+            update_type: minor
+            age_tier: 30d
+          annotations:
+            summary: Minor image update critically overdue for {{ $labels.image }} (>30d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream minor update available."
+        - alert: VersionCheckerImageOutdatedPatch
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="patch"}) >= 259200) < 1209600
+          for: 1h
+          labels:
+            severity: info
+            update_type: patch
+            age_tier: 3d
+          annotations:
+            summary: Patch image update available for {{ $labels.image }} (>3d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream patch update available."
+        - alert: VersionCheckerImageOutdatedPatch
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="patch"}) >= 1209600) < 2592000
+          for: 1h
+          labels:
+            severity: warning
+            update_type: patch
+            age_tier: 14d
+          annotations:
+            summary: Patch image update overdue for {{ $labels.image }} (>14d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream patch update available."
+        - alert: VersionCheckerImageOutdatedPatch
+          expr: max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="patch"}) >= 2592000
+          for: 1h
+          labels:
+            severity: critical
+            update_type: patch
+            age_tier: 30d
+          annotations:
+            summary: Patch image update critically overdue for {{ $labels.image }} (>30d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream patch update available."
+        - alert: VersionCheckerImageOutdatedDigest
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="digest"}) >= 259200) < 1209600
+          for: 1h
+          labels:
+            severity: info
+            update_type: digest
+            age_tier: 3d
+          annotations:
+            summary: Image digest drift detected for {{ $labels.image }} (>3d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream digest or tag update available."
+        - alert: VersionCheckerImageOutdatedDigest
+          expr: (max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="digest"}) >= 1209600) < 2592000
+          for: 1h
+          labels:
+            severity: warning
+            update_type: digest
+            age_tier: 14d
+          annotations:
+            summary: Image digest drift overdue for {{ $labels.image }} (>14d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream digest or tag update available."
+        - alert: VersionCheckerImageOutdatedDigest
+          expr: max by (image, current_version, update_type) (version_checker:outdated_image:age_seconds{update_type="digest"}) >= 2592000
+          for: 1h
+          labels:
+            severity: critical
+            update_type: digest
+            age_tier: 30d
+          annotations:
+            summary: Image digest drift critically overdue for {{ $labels.image }} (>30d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} was built {{ $value | humanizeDuration }} ago and has an upstream digest or tag update available."
+        - alert: VersionCheckerImageOutdatedUnknownAge
+          expr: |-
+            (
+              max by (image, current_version, update_type) (
+                version_checker:outdated_image:type
+              )
+              unless on (image, current_version, update_type)
+              max by (image, current_version, update_type) (
+                version_checker:outdated_image:age_seconds
+              )
+            ) == 1
+          for: 7d
+          labels:
+            severity: info
+            age_tier: unknown
+          annotations:
+            summary: Outdated image without build timestamp for {{ $labels.image }} (>7d)
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} (no upstream OCI build timestamp available) has had an upstream {{ $labels.update_type }} update available for over 7 days."
+        - alert: VersionCheckerImageUnavailable
+          expr: |-
+            min by (image) (
+              version_checker_is_available
+            ) == 0
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: Upstream image unavailable for {{ $labels.image }}
+            description: "Image {{ $labels.image }} has been reported unavailable upstream by version-checker for over 24 hours."
+        - alert: VersionCheckerKubeVersionOutdated
+          expr: version_checker_is_latest_kube_version == 0
+          for: 7d
+          labels:
+            severity: info
+            age_tier: 7d
+          annotations:
+            summary: Kubernetes cluster version {{ $labels.current_version }} is behind channel {{ $labels.channel }} ({{ $labels.latest_version }})
+            description: "Cluster is running Kubernetes {{ $labels.current_version }}; latest {{ $labels.channel }} release is {{ $labels.latest_version }} (>7d)."
+        - alert: VersionCheckerKubeVersionOutdated
+          expr: version_checker_is_latest_kube_version == 0
+          for: 30d
+          labels:
+            severity: warning
+            age_tier: 30d
+          annotations:
+            summary: Kubernetes cluster version {{ $labels.current_version }} is >30d behind {{ $labels.channel }} ({{ $labels.latest_version }})
+            description: "Cluster has been behind Kubernetes {{ $labels.channel }} release {{ $labels.latest_version }} for over 30 days (running {{ $labels.current_version }})."
+        - alert: VersionCheckerLookupErrors
+          expr: |-
+            sum by (image) (
+              increase(version_checker_image_failures_total{image!~"registry\\.k8s\\.io/kube-(apiserver|controller-manager|scheduler)(:.*)?"}[6h])
+            ) > 50
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: Elevated image lookup failures for {{ $labels.image }}
+            description: "version-checker recorded {{ $value | humanize }} lookup failures in the last 6h for {{ $labels.image }}."
+        - alert: VersionCheckerAbsent
+          expr: absent(up{job="version-checker"} == 1)
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: version-checker target is down
+            description: "Prometheus has not scraped a healthy version-checker target for more than 10 minutes."
+        - alert: VersionCheckerContainerUntracked
+          expr: |-
+            max by (image_spec) (
+              (
+                kube_pod_container_info{
+                  image_spec!~"^(harbor\\.alexlebens\\.dev|docker\\.elastic\\.co|dock\\.mau\\.dev)/.*|registry\\.k8s\\.io/kube-(apiserver|controller-manager|scheduler):.*",
+                  pod!~"^(loki-canary-|cilium-envoy-|blog-|docs-|elastic-operator-|elasticsearch-tubearchivist-|mautrix-).*"
+                }
+                and on (namespace, pod) (kube_pod_status_phase{phase="Running"} == 1)
+              )
+              unless on (namespace, pod, container) version_checker_is_latest_version
+            ) == 1
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: Running image untracked by version-checker ({{ $labels.image_spec }})
+            description: "Running container image {{ $labels.image_spec }} has been missing from version_checker_is_latest_version for over 6 hours (possible lookup failure or non-SemVer tag)."
+        - alert: VersionCheckerSuffixTagBlindspot
+          expr: |-
+            max by (image, current_version) (
+              version_checker_is_latest_version{
+                pod!~"^(gitea-runner-|buildx-runner-).*",
+                current_version=~"^[^@]*[-_][^@]*(@sha256:.*)?$",
+                latest_version!~"^[^@]*[-_][^@]*(@sha256:.*)?$"
+              }
+            ) >= 0
+          for: 6h
+          labels:
+            severity: info
+          annotations:
+            summary: Suffixed image missing match-regex ({{ $labels.image }}:{{ $labels.current_version }})
+            description: "Image {{ $labels.image }}:{{ $labels.current_version }} uses a variant/build suffix without match-regex.version-checker.io, so version-checker skips suffixed upstream tags and may miss updates or pick a bare tag."
+
+---
+# Source: version-checker/charts/version-checker/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: version-checker
+  labels:
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: version-checker
+    helm.sh/chart: version-checker-5.3.0
+  namespace: version-checker
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - version-checker
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: version-checker
+      app.kubernetes.io/name: version-checker
+      app.kubernetes.io/instance: version-checker
+  endpoints:
+    - honorLabels: true
+      interval: 1m
+      port: metrics
+
+
+
+
+
+
+
+
+
+---
+# Source: version-checker/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: version-checker
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: version-checker
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "version-checker"
+            - name: namespace
+              value: "version-checker"
+            - name: argocdApp
+              value: "version-checker"
+
+---
+# Source: version-checker/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: version-checker
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: version-checker
+    app.kubernetes.io/instance: version-checker
+    app.kubernetes.io/part-of: version-checker
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/version-checker

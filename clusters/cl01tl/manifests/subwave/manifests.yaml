@@ -1,0 +1,712 @@
+---
+# Source: subwave/charts/subwave/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: subwave
+  labels:
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave
+    helm.sh/chart: subwave-5.3.0
+  namespace: subwave
+
+
+
+
+
+---
+# Source: subwave/charts/subwave/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: subwave-data
+  labels:
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave
+    helm.sh/chart: subwave-5.3.0
+  namespace: subwave
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: subwave/charts/subwave/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: subwave
+  labels:
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave
+    app.kubernetes.io/service: subwave
+    helm.sh/chart: subwave-5.3.0
+  namespace: subwave
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/name: subwave
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: subwave/charts/subwave/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: subwave
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave
+    helm.sh/chart: subwave-5.3.0
+  namespace: subwave
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: subwave
+      app.kubernetes.io/name: subwave
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: subwave
+        app.kubernetes.io/name: subwave
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: subwave
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: NODE_ENV
+            value: production
+          - name: SITE_URL
+            value: https://subwave.alexlebens.dev
+          - name: STATE_DIR
+            value: /var/sub-wave
+          - name: NAVIDROME_URL
+            value: http://navidrome-main.navidrome.svc.cluster.local:80
+          envFrom:
+          - secretRef:
+              name: subwave-secret
+          image: ghcr.io/perminder-klair/subwave-aio:1.35.0@sha256:3d4ae8d8a2974efe6b0289c2964b2183b59447cb8751f7edad73761b3f1708a3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 80
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 80
+          resources:
+            requests:
+              cpu: 300m
+              memory: 1300Mi
+          volumeMounts:
+          - mountPath: /var/sub-wave
+            name: data
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: subwave-data
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: subwave/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: subwave-data-backup-secret-a
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/subwave/subwave-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: subwave/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: subwave-data-backup-secret-c
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/subwave/subwave-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: subwave/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: subwave-data-backup-secret-d
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/subwave/subwave-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: subwave/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: subwave-secret
+  namespace: subwave
+  labels:
+    app.kubernetes.io/name: subwave-secret
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ADMIN_USER
+      remoteRef:
+        key: /cl01tl/subwave/config
+        property: ADMIN_USER
+    - secretKey: ADMIN_PASS
+      remoteRef:
+        key: /cl01tl/subwave/config
+        property: ADMIN_PASS
+    - secretKey: NAVIDROME_USER
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: user
+    - secretKey: NAVIDROME_PASS
+      remoteRef:
+        key: /cl01tl/navidrome/users/admin
+        property: password
+
+---
+# Source: subwave/charts/subwave/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: subwave
+  labels:
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave
+    helm.sh/chart: subwave-5.3.0
+  annotations:
+    gethomepage.dev/description: Subwave
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: sh-sub-wave.webp
+    gethomepage.dev/name: Radio
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://subwave.subwave:80/api/health
+    gethomepage.dev/weight: "200"
+  namespace: subwave
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "subwave.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: subwave
+          namespace: subwave
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: subwave/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-subwave-http-2xx
+  namespace: subwave
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-subwave-http-2xx
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://subwave.subwave:80/api/health
+
+---
+# Source: subwave/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-subwave-http-2xx
+  namespace: subwave
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-subwave-http-2xx
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://subwave.alexlebens.dev
+
+---
+# Source: subwave/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-subwave-http-2xx
+  namespace: subwave
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-subwave-http-2xx
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://subwave.alexlebens.dev
+
+---
+# Source: subwave/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: subwave-data-backup
+  namespace: subwave
+  labels:
+    app.kubernetes.io/name: subwave-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="subwave", phase="Failed", pod=~"volsync-.*subwave-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="subwave", owner_kind="Job", owner_name=~"volsync-.*subwave-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: subwave-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'subwave-data'.
+              Target: subwave-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="subwave-data-backup-source-a", obj_namespace="subwave"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="subwave", job_name=~"volsync-.*subwave-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: subwave-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'subwave-data' has not completed successfully in 36h (schedule: '5 12 * * *').
+              Target: subwave-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="subwave-data-backup-source-c", obj_namespace="subwave"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="subwave", job_name=~"volsync-.*subwave-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: subwave-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'subwave-data' has not completed successfully in 8d (schedule: '5 11 * * 6').
+              Target: subwave-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="subwave-data-backup-source-d", obj_namespace="subwave"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="subwave", job_name=~"volsync-.*subwave-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: subwave-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'subwave-data' has not completed successfully in 8d (schedule: '5 10 * * 6').
+              Target: subwave-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: subwave/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: subwave-data-backup-source-a
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-source-a
+spec:
+  sourcePVC: subwave-data
+  trigger:
+    schedule: 5 12 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: subwave-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 0
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: subwave/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: subwave-data-backup-source-c
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-source-c
+spec:
+  sourcePVC: subwave-data
+  trigger:
+    schedule: 5 11 * * 6
+  restic:
+    pruneIntervalDays: 6
+    repository: subwave-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 0
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: subwave/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: subwave-data-backup-source-d
+  namespace: subwave
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: subwave-data-backup-source-d
+spec:
+  sourcePVC: subwave-data
+  trigger:
+    schedule: 5 10 * * 6
+  restic:
+    pruneIntervalDays: 34
+    repository: subwave-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 0
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: subwave/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: subwave
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: subwave
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: subwave
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "subwave"
+            - name: namespace
+              value: "subwave"
+            - name: argocdApp
+              value: "subwave"
+
+---
+# Source: subwave/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: subwave
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: subwave
+    app.kubernetes.io/instance: subwave
+    app.kubernetes.io/part-of: subwave
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/subwave

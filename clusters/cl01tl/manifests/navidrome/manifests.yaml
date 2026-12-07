@@ -1,0 +1,4593 @@
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: navidrome
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+
+
+
+
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: navidrome-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: navidrome-valkey-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="navidrome-valkey-0.navidrome-valkey-headless.navidrome.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip navidrome-valkey-$POD_INDEX.navidrome-valkey-headless.navidrome.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
+---
+# Source: navidrome/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: navidrome-scripts
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-scripts
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+data:
+  download-plugins.sh: |-
+    #!/bin/sh
+    set -eu
+    
+    PLUGINS_DIR="/data/plugins"
+    umask 022
+    mkdir -p "$PLUGINS_DIR"
+    
+    install_plugin() {
+      PLUGIN_NAME="$1"
+      VERSION="$2"
+      REPO="$3"
+      URL="${4:-https://github.com/${REPO}/releases/download/${VERSION}/${PLUGIN_NAME}}"
+      MARKER="${PLUGINS_DIR}/.${PLUGIN_NAME}.${VERSION}"
+      TARGET="${PLUGINS_DIR}/${PLUGIN_NAME}"
+      TMP_TARGET="${TARGET}.tmp"
+    
+      if [ -f "$MARKER" ] && [ -s "$TARGET" ]; then
+        echo ">> [OK] ${PLUGIN_NAME} (${VERSION}) is already installed, skipping."
+        return 0
+      fi
+    
+      echo ">> [DOWNLOADING] ${PLUGIN_NAME} (${VERSION}) from ${URL}..."
+      rm -f "$TMP_TARGET"
+    
+      if ! wget -q --timeout=30 -O "$TMP_TARGET" "$URL"; then
+        echo ">> [ERROR] Failed to download ${PLUGIN_NAME} from ${URL}" >&2
+        rm -f "$TMP_TARGET"
+        return 1
+      fi
+    
+      if [ ! -s "$TMP_TARGET" ]; then
+        echo ">> [ERROR] Downloaded ${PLUGIN_NAME} is empty!" >&2
+        rm -f "$TMP_TARGET"
+        return 1
+      fi
+    
+      # Atomic replace
+      mv -f "$TMP_TARGET" "$TARGET"
+      chmod 755 "$TARGET"
+    
+      # Clean up old version markers and set current
+      rm -f "${PLUGINS_DIR}/.${PLUGIN_NAME}."*
+      touch "$MARKER"
+      echo ">> [INSTALLED] ${PLUGIN_NAME} (${VERSION})"
+    }
+    
+    # renovate: datasource=github-releases depName=NeptuneHub/AudioMuse-AI-NV-plugin
+    install_plugin "audiomuseai.ndp" "v9" "NeptuneHub/AudioMuse-AI-NV-plugin"
+    
+    # renovate: datasource=github-releases depName=J0R6IT0/navidrome-lyrics-plugin
+    install_plugin "nd-lyrics.ndp" "v7.1.0" "J0R6IT0/navidrome-lyrics-plugin"
+    
+    # renovate: datasource=github-releases depName=andykelk/navidrome-ntfy-plugin
+    install_plugin "navidrome-ntfy.ndp" "v1.1.0" "andykelk/navidrome-ntfy-plugin"
+    
+    chown -R 1000:1000 "$PLUGINS_DIR" 2>/dev/null || true
+    
+
+---
+# Source: navidrome/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: navidrome-music-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage/Music
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+
+---
+# Source: navidrome/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: navidrome-music-grabber-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-grabber-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage/Music Grabber/
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+
+---
+# Source: navidrome/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: navidrome-music-single-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-single-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage/Music Singles/
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: navidrome-data
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: navidrome/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: navidrome-music-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  volumeName: navidrome-music-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+
+---
+# Source: navidrome/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: navidrome-music-grabber-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-grabber-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  volumeName: navidrome-music-grabber-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+
+---
+# Source: navidrome/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: navidrome-music-single-nfs-storage
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-music-single-nfs-storage
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  volumeName: navidrome-music-single-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-feishin
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/service: navidrome-feishin
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 9180
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: feishin
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/name: navidrome
+
+  
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-main
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/service: navidrome-main
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 4533
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/name: navidrome
+
+  
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-audiomuse
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/service: navidrome-audiomuse
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: audiomuse
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/name: navidrome
+
+
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-valkey-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-valkey-headless
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-valkey-read
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    statefulset.kubernetes.io/pod-name: navidrome-valkey-0
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navidrome-audiomuse-worker
+  labels:
+    app.kubernetes.io/controller: audiomuse-worker
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: audiomuse-worker
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: audiomuse-worker
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: HOME
+            value: /home/ubuntu
+          - name: TEMP_DIR
+            value: /tmp/temp_audio
+          - name: IVF_DISK_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: CLAP_OTHER_FEATURES_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: AUDIOMUSE_ROLE
+            value: worker
+          - name: TZ
+            value: America/Chicago
+          - name: REDIS_URL
+            value: redis://navidrome-valkey.navidrome:6379/0
+          - name: POSTGRES_USER
+            valueFrom:
+              secretKeyRef:
+                key: user
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_DB
+            valueFrom:
+              secretKeyRef:
+                key: dbname
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_HOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: navidrome-postgres-cluster-app
+          image: ghcr.io/neptunehub/audiomuse-ai:3.8.0@sha256:7e75b8b3586bcd460da9028534ce8e8111f9591d5669961d0044596b64cb1547
+          name: main
+          resources:
+            requests:
+              cpu: 10m
+              memory: 180Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /home/ubuntu
+            name: audiomuse-home
+          - mountPath: /music
+            name: music
+            readOnly: true
+          - mountPath: /music-grabber
+            name: music-grabber
+            readOnly: true
+          - mountPath: /music-single
+            name: music-single
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: audiomuse-home
+        - name: music
+          persistentVolumeClaim:
+            claimName: navidrome-music-nfs-storage
+        - name: music-grabber
+          persistentVolumeClaim:
+            claimName: navidrome-music-grabber-nfs-storage
+        - name: music-single
+          persistentVolumeClaim:
+            claimName: navidrome-music-single-nfs-storage
+        - emptyDir: {}
+          name: tmp
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navidrome-feishin
+  labels:
+    app.kubernetes.io/controller: feishin
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: feishin
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: feishin
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 101
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: SERVER_NAME
+            value: talos
+          - name: SERVER_LOCK
+            value: "true"
+          - name: SERVER_TYPE
+            value: navidrome
+          - name: SERVER_URL
+            value: https://navidrome.alexlebens.dev
+          image: ghcr.io/jeffvli/feishin:1.17.0@sha256:6c75a4d3b99065ac245e2eb2b693fde3e5f2a6fe41c9e255da4fcb8948071965
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 9180
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9180
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /var/cache/nginx
+            name: feishin-cache
+          - mountPath: /etc/nginx/conf.d
+            name: feishin-conf
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: feishin-cache
+        - emptyDir: {}
+          name: feishin-conf
+        - emptyDir: {}
+          name: tmp
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navidrome-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - command:
+          - /bin/sh
+          - /scripts/download-plugins.sh
+          image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
+          name: download-plugins
+          resources:
+            requests:
+              cpu: 10m
+              memory: 10Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /data
+            name: data
+          - mountPath: /scripts/download-plugins.sh
+            name: scripts
+            readOnly: true
+            subPath: download-plugins.sh
+          - mountPath: /tmp
+            name: tmp
+      containers: 
+        - env:
+          - name: ND_MUSICFOLDER
+            value: /music
+          - name: ND_DATAFOLDER
+            value: /data
+          - name: ND_CACHEFOLDER
+            value: /cache
+          - name: ND_BASEURL
+            value: https://navidrome.alexlebens.dev
+          - name: ND_ENABLEINSIGHTSCOLLECTOR
+            value: "false"
+          - name: ND_PROMETHEUS_ENABLED
+            value: "true"
+          - name: ND_AUTOIMPORTPLAYLISTS
+            value: "true"
+          - name: ND_PLUGINS_ENABLED
+            value: "true"
+          - name: ND_PLUGINS_AUTORELOAD
+            value: "true"
+          - name: ND_LYRICSPRIORITY
+            value: embedded,nd-lyrics
+          - name: ND_AGENTS
+            value: audiomuseai,lastfm,deezer
+          - name: ND_DEVARTISTINFOTIMETOLIVE
+            value: 1s
+          image: ghcr.io/navidrome/navidrome:0.65.0@sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4533
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4533
+          resources:
+            limits:
+              gpu.intel.com/i915: 1
+            requests:
+              cpu: 25m
+              gpu.intel.com/i915: 1
+              memory: 130Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 60
+            httpGet:
+              path: /ping
+              port: 4533
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /cache
+            name: cache
+          - mountPath: /data
+            name: data
+          - mountPath: /music
+            name: music
+            readOnly: true
+          - mountPath: /music-grabber
+            name: music-grabber
+            readOnly: true
+          - mountPath: /music-single
+            name: music-single
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: cache
+        - name: data
+          persistentVolumeClaim:
+            claimName: navidrome-data
+        - name: music
+          persistentVolumeClaim:
+            claimName: navidrome-music-nfs-storage
+        - name: music-grabber
+          persistentVolumeClaim:
+            claimName: navidrome-music-grabber-nfs-storage
+        - name: music-single
+          persistentVolumeClaim:
+            claimName: navidrome-music-single-nfs-storage
+        - configMap:
+            defaultMode: 493
+            name: navidrome-scripts
+          name: scripts
+        - emptyDir: {}
+          name: tmp
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navidrome-audiomuse
+  labels:
+    app.kubernetes.io/controller: audiomuse
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: audiomuse
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: audiomuse
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: HOME
+            value: /home/ubuntu
+          - name: TEMP_DIR
+            value: /tmp/temp_audio
+          - name: IVF_DISK_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: CLAP_OTHER_FEATURES_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: TZ
+            value: America/Chicago
+          - name: REDIS_URL
+            value: redis://navidrome-valkey.navidrome:6379/0
+          - name: POSTGRES_USER
+            valueFrom:
+              secretKeyRef:
+                key: user
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_DB
+            valueFrom:
+              secretKeyRef:
+                key: dbname
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_HOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: navidrome-postgres-cluster-app
+          image: ghcr.io/neptunehub/audiomuse-ai:3.8.0@sha256:7e75b8b3586bcd460da9028534ce8e8111f9591d5669961d0044596b64cb1547
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          resources:
+            requests:
+              cpu: 10m
+              memory: 630Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /
+              port: 8000
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /home/ubuntu
+            name: audiomuse-home
+          - mountPath: /music
+            name: music
+            readOnly: true
+          - mountPath: /music-grabber
+            name: music-grabber
+            readOnly: true
+          - mountPath: /music-single
+            name: music-single
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: audiomuse-home
+        - name: music
+          persistentVolumeClaim:
+            claimName: navidrome-music-nfs-storage
+        - name: music-grabber
+          persistentVolumeClaim:
+            claimName: navidrome-music-grabber-nfs-storage
+        - name: music-single
+          persistentVolumeClaim:
+            claimName: navidrome-music-single-nfs-storage
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: navidrome-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: navidrome-valkey-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: navidrome
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-path"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "cf55b46aaf3f54c9fdc2f6217a4be963"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: navidrome-valkey
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG) exit 0;; esac;
+                echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: navidrome-valkey
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: navidrome-valkey-init-scripts
+            defaultMode: 0555
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: navidrome-postgres-cluster
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql-standard-trixie
+    major: 19
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 128MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: false
+      parameters:
+        barmanObjectName: navidrome-postgres-backup
+        serverName: navidrome-postgres-pg19-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: navidrome-postgres-pg19-backup-1
+  externalClusters:
+    - name: navidrome-postgres-pg19-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: navidrome-postgres-recovery
+          serverName: navidrome-postgres-pg19-backup-1
+---
+# Source: navidrome/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: navidrome-postgres-backup-secret
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-backup-secret
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: navidrome-postgres-recovery-secret
+  namespace: navidrome
+  labels:
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-postgres-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: navidrome-data-backup-secret-a
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/navidrome/navidrome-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: navidrome-data-backup-secret-c
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/navidrome/navidrome-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: navidrome-data-backup-secret-d
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/navidrome/navidrome-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: navidrome/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: navidrome
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-applications
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "datasource",
+              "uid": "grafana"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "target": {
+              "limit": 100,
+              "matchAny": false,
+              "tags": [],
+              "type": "dashboard"
+            },
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 5,
+            "x": 0,
+            "y": 0
+          },
+          "id": 11,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "text": {},
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "time() - process_start_time_seconds{job=\"$job\"}",
+              "instant": true,
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Uptime",
+          "transparent": true,
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "\ud83c\udfa7"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 5,
+            "y": 0
+          },
+          "id": 42,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "horizontal",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\",model=\"media\"}",
+              "legendFormat": "__auto",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Songs",
+          "transparent": true,
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "\ud83d\udcbd"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 9,
+            "y": 0
+          },
+          "id": 43,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\",model=\"album\"}",
+              "legendFormat": "__auto",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Albums",
+          "transparent": true,
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "\ud83e\udd84"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 13,
+            "y": 0
+          },
+          "id": 44,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\", model=\"artist\"}",
+              "legendFormat": "__auto",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Artists",
+          "transparent": true,
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "\ud83e\udd8a"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 17,
+            "y": 0
+          },
+          "id": 40,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\", model=\"user\"}",
+              "legendFormat": "__auto",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Users",
+          "transparent": true,
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "filterable": false,
+                "footer": {
+                  "reducers": []
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 21,
+            "y": 0
+          },
+          "id": 41,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": false,
+              "expr": "navidrome_info{job=\"$job\"}",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "__auto",
+              "range": false,
+              "refId": "A"
+            }
+          ],
+          "title": "General Information",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": ["version"]
+                }
+              }
+            }
+          ],
+          "transparent": true,
+          "type": "table"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 4
+          },
+          "id": 32,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "Media",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 5
+          },
+          "id": 37,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\",model=\"media\"}",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Songs",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 5
+          },
+          "id": 39,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\",model=\"album\"}",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Albums",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "light-blue",
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 5
+          },
+          "id": 48,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "db_model_totals{job=\"$job\",model=\"artist\"}",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Artists",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 13
+          },
+          "id": 47,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "Traffic",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 14
+          },
+          "id": 45,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "builder",
+              "exemplar": false,
+              "expr": "sum by(client) (rate(http_request_count{job=\"$job\"}[$__rate_interval]))",
+              "instant": false,
+              "legendFormat": "__auto",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Requests by client",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 22
+          },
+          "id": 34,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "Jobs",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 12,
+            "x": 0,
+            "y": 23
+          },
+          "id": 30,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "text": {},
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "time() - media_scan_last{job=\"$job\", success=\"true\"}",
+              "instant": true,
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Time since last successful scan",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "light-red",
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "noValue": "0",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 1
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 12,
+            "x": 12,
+            "y": 23
+          },
+          "id": 35,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "percentChangeColorMode": "standard",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "showPercentChange": false,
+            "text": {},
+            "textMode": "auto",
+            "wideLayout": true
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "(increase(media_scans{job=\"$job\", success=\"false\"}[$__range])) or vector(0)",
+              "instant": true,
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Failed scans for period",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 27
+          },
+          "id": 13,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "Go-specific",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "area"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 0.3
+                  },
+                  {
+                    "color": "red",
+                    "value": 1
+                  }
+                ]
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 9,
+            "x": 0,
+            "y": 28
+          },
+          "id": 17,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(rate(\nprocess_cpu_seconds_total{job=\"$job\"}[$__rate_interval]\n)) by (instance)",
+              "interval": "",
+              "legendFormat": "{{host}}",
+              "refId": "A"
+            }
+          ],
+          "title": "CPU",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "decbytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 8,
+            "x": 9,
+            "y": 28
+          },
+          "id": 4,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(process_resident_memory_bytes{job=\"$job\"}) by (instance)",
+              "interval": "",
+              "legendFormat": "RES@{{instance}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(process_virtual_memory_bytes{job=\"$job\"})by (instance)",
+              "hide": true,
+              "interval": "",
+              "legendFormat": "VIRT@{{instance}}",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "RAM",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 7,
+            "x": 17,
+            "y": 28
+          },
+          "id": 5,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(go_threads{job=\"$job\"}) by (instance)",
+              "interval": "",
+              "legendFormat": "os threads@{{instance}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(go_goroutines{job=\"$job\"}) by (instance)",
+              "interval": "",
+              "legendFormat": "goroutines@{{instance}}",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Threads",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 7,
+            "x": 17,
+            "y": 33
+          },
+          "id": 3,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": false,
+              "expr": "sum(process_open_fds{job=\"$job\"}) by (instance)",
+              "instant": false,
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Open descriptors",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "line+area"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 0.05
+                  },
+                  {
+                    "color": "red",
+                    "value": 0.1
+                  }
+                ]
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 9,
+            "x": 0,
+            "y": 35
+          },
+          "id": 22,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(rate(go_gc_duration_seconds_sum{job=~\"navidrome.*\"}[5m])) by (instance)",
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "GC total seconds",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "area"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "#EAB839",
+                    "value": 5
+                  },
+                  {
+                    "color": "red",
+                    "value": 10
+                  }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 8,
+            "x": 9,
+            "y": 35
+          },
+          "id": 23,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(rate(go_gc_duration_seconds_count{job=~\"navidrome.*\"}[5m])) by (instance)",
+              "interval": "",
+              "legendFormat": "{{instance}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "GC calls",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "fixedColor": "text",
+                "mode": "fixed"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "footer": {
+                  "reducers": []
+                },
+                "inspect": false
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 7,
+            "x": 17,
+            "y": 38
+          },
+          "id": 18,
+          "options": {
+            "cellHeight": "sm",
+            "frameIndex": 0,
+            "showHeader": true
+          },
+          "pluginVersion": "12.2.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "go_info{job=\"$job\"}",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "legendFormat": "__auto",
+              "refId": "A"
+            }
+          ],
+          "title": "Go Information",
+          "transformations": [
+            {
+              "id": "filterFieldsByName",
+              "options": {
+                "include": {
+                  "names": ["version"]
+                }
+              }
+            }
+          ],
+          "type": "table"
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["applications", "music"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "current": {
+              "text": ["navidrome-main"],
+              "value": ["navidrome-main"]
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(job)",
+            "description": "Prometheus job for your instance",
+            "hide": 2,
+            "includeAll": false,
+            "multi": true,
+            "name": "job",
+            "options": [],
+            "query": {
+              "query": "label_values(job)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 1,
+            "regex": ".*navidrom.*",
+            "regexApplyTo": "value",
+            "type": "query"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-7d",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Navidrome",
+      "uid": "F32fd2rfb",
+      "id": null
+    }
+
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: navidrome-feishin
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  annotations:
+    gethomepage.dev/description: Feishin
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: sh-feishin.webp
+    gethomepage.dev/name: Music
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://navidrome-feishin.navidrome:80
+    gethomepage.dev/weight: "150"
+  namespace: navidrome
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "feishin.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: navidrome-feishin
+          namespace: navidrome
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+  
+
+  
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: navidrome-main
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "navidrome.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: navidrome-main
+          namespace: navidrome
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: navidrome-postgres-backup
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/navidrome/navidrome-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: navidrome-postgres-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: navidrome-postgres-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: navidrome-postgres-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: navidrome-postgres-recovery
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-recovery
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/navidrome/navidrome-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: navidrome-postgres-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: navidrome-postgres-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: navidrome-postgres-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: navidrome-postgres-cluster
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: navidrome-postgres-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: navidrome/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-navidrome-http-2xx
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-navidrome-http-2xx
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://navidrome-main.navidrome:80/ping
+
+---
+# Source: navidrome/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-navidrome-http-2xx
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-navidrome-http-2xx
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://navidrome.alexlebens.dev/ping
+
+---
+# Source: navidrome/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-navidrome-http-2xx
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-navidrome-http-2xx
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://navidrome.alexlebens.dev/ping
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: navidrome-postgres-alert-rules
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-alert-rules
+    cnpg.io/cluster: navidrome-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/navidrome-postgres
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="navidrome"} - cnpg_pg_replication_is_wal_receiver_up{namespace="navidrome"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="navidrome"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="navidrome"} - cnpg_pg_replication_is_wal_receiver_up{namespace="navidrome"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="navidrome"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="navidrome",pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "navidrome/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="navidrome",pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "navidrome/navidrome-postgres-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="navidrome", persistentvolumeclaim=~"navidrome-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="navidrome",pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="navidrome",pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="navidrome",pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "navidrome/navidrome-postgres-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="navidrome", pod=~"navidrome-postgres-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: navidrome
+            cnpg_cluster: navidrome-postgres-cluster
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: navidrome-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: navidrome-valkey
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="navidrome-valkey-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="navidrome-valkey-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="navidrome-valkey-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="navidrome-valkey-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="navidrome-valkey-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: navidrome-data-backup
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="navidrome", phase="Failed", pod=~"volsync-.*navidrome-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="navidrome", owner_kind="Job", owner_name=~"volsync-.*navidrome-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: navidrome-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'navidrome-data'.
+              Target: navidrome-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="navidrome-data-backup-source-a", obj_namespace="navidrome"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="navidrome", job_name=~"volsync-.*navidrome-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: navidrome-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'navidrome-data' has not completed successfully in 36h (schedule: '5 10 * * *').
+              Target: navidrome-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="navidrome-data-backup-source-c", obj_namespace="navidrome"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="navidrome", job_name=~"volsync-.*navidrome-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: navidrome-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'navidrome-data' has not completed successfully in 8d (schedule: '50 10 * * 3').
+              Target: navidrome-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="navidrome-data-backup-source-d", obj_namespace="navidrome"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="navidrome", job_name=~"volsync-.*navidrome-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: navidrome-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'navidrome-data' has not completed successfully in 8d (schedule: '50 9 * * 3').
+              Target: navidrome-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: navidrome-data-backup-source-a
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-source-a
+spec:
+  sourcePVC: navidrome-data
+  trigger:
+    schedule: 5 10 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: navidrome-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: navidrome-data-backup-source-c
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-source-c
+spec:
+  sourcePVC: navidrome-data
+  trigger:
+    schedule: 50 10 * * 3
+  restic:
+    pruneIntervalDays: 6
+    repository: navidrome-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: navidrome/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: navidrome-data-backup-source-d
+  namespace: navidrome
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome-data-backup-source-d
+spec:
+  sourcePVC: navidrome-data
+  trigger:
+    schedule: 50 9 * * 3
+  restic:
+    pruneIntervalDays: 34
+    repository: navidrome-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      runAsGroup: 0
+      runAsUser: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: navidrome/charts/postgres-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: navidrome-postgres-scheduled-backup
+  namespace: navidrome
+  labels:
+    app.kubernetes.io/name: navidrome-postgres-scheduled-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 25 6 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: navidrome-postgres-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: navidrome-postgres-backup
+
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: navidrome
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.3.0
+  namespace: navidrome
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - navidrome
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: navidrome-main
+      app.kubernetes.io/name: navidrome
+      app.kubernetes.io/instance: navidrome
+  endpoints:
+    - port: http
+
+
+
+
+  
+
+  
+
+---
+# Source: navidrome/charts/valkey/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: navidrome-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - navidrome
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/component: metrics
+
+---
+# Source: navidrome/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: navidrome
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: navidrome
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "navidrome"
+            - name: namespace
+              value: "navidrome"
+            - name: argocdApp
+              value: "navidrome"
+
+---
+# Source: navidrome/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: navidrome
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/part-of: navidrome
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/navidrome

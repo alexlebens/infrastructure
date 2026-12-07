@@ -1,0 +1,3363 @@
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: paperless-ngx
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+
+
+
+
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: paperless-ngx-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: paperless-ngx-valkey-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="paperless-ngx-valkey-0.paperless-ngx-valkey-headless.paperless-ngx.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip paperless-ngx-valkey-$POD_INDEX.paperless-ngx-valkey-headless.paperless-ngx.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: paperless-ngx-export
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "2Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: paperless-ngx-media
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: paperless-ngx-consume
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "2Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: paperless-ngx-data
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "2Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-ngx
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    app.kubernetes.io/service: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  namespace: paperless-ngx
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/name: paperless-ngx
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-ngx-valkey-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-ngx-valkey-headless
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-ngx-valkey-read
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-ngx-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    statefulset.kubernetes.io/pod-name: paperless-ngx-valkey-0
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paperless-ngx
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: paperless-ngx
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: paperless-ngx
+      app.kubernetes.io/name: paperless-ngx
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: paperless-ngx
+        app.kubernetes.io/name: paperless-ngx
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: paperless-ngx
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - image: gotenberg/gotenberg:8.40.0@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+          name: gotenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+        - env:
+          - name: PAPERLESS_TIME_ZONE
+            value: America/Chicago
+          - name: PAPERLESS_SECRET_KEY
+            valueFrom:
+              secretKeyRef:
+                key: secret-key
+                name: paperless-ngx-key
+          - name: PAPERLESS_URL
+            value: https://paperless-ngx.alexlebens.dev
+          - name: PAPERLESS_EMAIL_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: PAPERLESS_EMAIL_PORT
+            value: "25"
+          - name: PAPERLESS_EMAIL_USE_TLS
+            value: "false"
+          - name: PAPERLESS_EMAIL_USE_SSL
+            value: "false"
+          - name: PAPERLESS_EMAIL_FROM
+            value: paperless-ngx@alexlebens.dev
+          - name: PAPERLESS_ALLOWED_HOSTS
+            value: '*'
+          - name: PAPERLESS_REDIS
+            value: redis://paperless-ngx-valkey.paperless-ngx:6379
+          - name: PAPERLESS_DBHOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: paperless-ngx-postgres-cluster-app
+          - name: PAPERLESS_DBPORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: paperless-ngx-postgres-cluster-app
+          - name: PAPERLESS_DBNAME
+            valueFrom:
+              secretKeyRef:
+                key: dbname
+                name: paperless-ngx-postgres-cluster-app
+          - name: PAPERLESS_DBUSER
+            valueFrom:
+              secretKeyRef:
+                key: user
+                name: paperless-ngx-postgres-cluster-app
+          - name: PAPERLESS_DBPASS
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: paperless-ngx-postgres-cluster-app
+          - name: PAPERLESS_TIKA_ENABLED
+            value: "true"
+          - name: PAPERLESS_TIKA_ENDPOINT
+            value: http://localhost:9998
+          - name: PAPERLESS_TIKA_GOTENBERG_ENDPOINT
+            value: http://localhost:3000/
+          - name: PAPERLESS_ADMIN_USER
+            valueFrom:
+              secretKeyRef:
+                key: admin-user
+                name: paperless-ngx-config
+          - name: PAPERLESS_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: admin-password
+                name: paperless-ngx-config
+          - name: PAPERLESS_ACCOUNT_ALLOW_SIGNUPS
+            value: "true"
+          - name: PAPERLESS_SOCIAL_AUTO_SIGNUP
+            value: "true"
+          - name: PAPERLESS_SOCIALACCOUNT_ALLOW_SIGNUPS
+            value: "true"
+          - name: PAPERLESS_APPS
+            value: allauth.socialaccount.providers.openid_connect
+          - name: PAPERLESS_LOGOUT_REDIRECT_URL
+            value: https://paperless-ngx.alexlebens.dev
+          - name: PAPERLESS_SOCIALACCOUNT_PROVIDERS
+            valueFrom:
+              secretKeyRef:
+                key: PAPERLESS_SOCIALACCOUNT_PROVIDERS
+                name: paperless-ngx-oidc-secret
+          - name: PAPERLESS_SOCIALACCOUNT_DEFAULT_PERMISSIONS
+            value: '["view_uisettings", "view_savedview", "add_uisettings", "change_uisettings",
+              "delete_uisettings"]'
+          - name: PAPERLESS_AI_ENABLED
+            value: "true"
+          - name: PAPERLESS_AI_LLM_BACKEND
+            value: openai-like
+          - name: PAPERLESS_AI_LLM_MODEL
+            value: gemma4
+          - name: PAPERLESS_AI_LLM_ENDPOINT
+            value: http://ai-gateway.ai-gateway:8080/v1
+          - name: PAPERLESS_AI_LLM_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: ai-key
+                name: paperless-ngx-ai-key
+          - name: PAPERLESS_AI_LLM_EMBEDDING_BACKEND
+            value: openai-like
+          - name: PAPERLESS_AI_LLM_EMBEDDING_MODEL
+            value: embeddinggemma-2:latest
+          - name: PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT
+            value: http://ai-gateway.ai-gateway:8080/v1
+          - name: PAPERLESS_AI_LLM_EMBEDDING_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: ai-key
+                name: paperless-ngx-ai-key
+          image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1@sha256:8508853b8a0f8394074260957d0be186c8c64f346973b24a7583de4580f306b9
+          livenessProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+          resources:
+            requests:
+              cpu: 20m
+              memory: 610Mi
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /usr/src/paperless/consume
+            name: consume
+          - mountPath: /usr/src/paperless/data
+            name: data
+          - mountPath: /usr/src/paperless/export
+            name: export
+          - mountPath: /usr/src/paperless/media
+            name: media
+        - image: apache/tika:3.4.0.0@sha256:9f3e5bb9da4229a971a4839416b3204499f20668ee834fa741a6a7504bbea7bf
+          livenessProbe:
+            httpGet:
+              path: /tika
+              port: 9998
+          name: tika
+          readinessProbe:
+            httpGet:
+              path: /tika
+              port: 9998
+          resources:
+            requests:
+              cpu: 10m
+              memory: 450Mi
+      volumes: 
+        - name: consume
+          persistentVolumeClaim:
+            claimName: paperless-ngx-consume
+        - name: data
+          persistentVolumeClaim:
+            claimName: paperless-ngx-data
+        - name: export
+          persistentVolumeClaim:
+            claimName: paperless-ngx-export
+        - name: media
+          persistentVolumeClaim:
+            claimName: paperless-ngx-media
+
+
+  
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: paperless-ngx-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: paperless-ngx-valkey-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: paperless-ngx
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-path"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: paperless-ngx
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "b3d9c232a5e586be784d085418366ea7"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: paperless-ngx-valkey
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG) exit 0;; esac;
+                echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: paperless-ngx-valkey
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: paperless-ngx-valkey-init-scripts
+            defaultMode: 0555
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: paperless-ngx-postgres-cluster
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql-standard-trixie
+    major: 19
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 128MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: paperless-ngx-postgres-backup
+        serverName: paperless-ngx-postgres-pg19-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: paperless-ngx-postgres-pg19-backup-1
+  externalClusters:
+    - name: paperless-ngx-postgres-pg19-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: paperless-ngx-postgres-recovery
+          serverName: paperless-ngx-postgres-pg19-backup-1
+---
+# Source: paperless-ngx/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-oidc-secret
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/paperless-ngx
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/paperless-ngx
+        property: clientSecret
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-postgres-backup-secret
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-backup-secret
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-postgres-recovery-secret
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-postgres-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-consume-backup-secret-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-consume"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-consume-backup-secret-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-consume"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-consume-backup-secret-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-consume"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-data-backup-secret-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-data-backup-secret-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-data-backup-secret-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-export-backup-secret-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-export"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-export-backup-secret-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-export"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-export-backup-secret-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-export"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-media-backup-secret-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-media"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-media-backup-secret-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-media"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-media-backup-secret-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/paperless-ngx/paperless-ngx-media"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: paperless-ngx/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-key
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-key
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: secret-key
+      remoteRef:
+        key: /cl01tl/paperless-ngx/key
+        property: secret-key
+
+
+---
+# Source: paperless-ngx/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-config
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-config
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: admin-user
+      remoteRef:
+        key: /cl01tl/paperless-ngx/config
+        property: admin-user
+    - secretKey: admin-password
+      remoteRef:
+        key: /cl01tl/paperless-ngx/config
+        property: admin-password
+
+
+---
+# Source: paperless-ngx/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-oidc-secret
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-oidc-secret
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    template:
+      engineVersion: v2
+      data:
+        clientId: "{{ .clientId }}"
+        clientSecret: "{{ .clientSecret }}"
+        PAPERLESS_SOCIALACCOUNT_PROVIDERS: |
+          {
+            "openid_connect": {
+              "OAUTH_PKCE_ENABLED": true,
+              "APPS": [
+                {
+                  "provider_id": "pocket-id",
+                  "name": "AlexAuth",
+                  "client_id": "{{ .clientId }}",
+                  "secret": "{{ .clientSecret }}",
+                  "settings": {
+                    "server_url": "https://auth.alexlebens.dev/.well-known/openid-configuration"
+                  }
+                }
+              ],
+              "SCOPE": ["openid", "profile", "email"]
+            }
+          }
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/paperless-ngx
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/paperless-ngx
+        property: clientSecret
+
+
+---
+# Source: paperless-ngx/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: paperless-ngx-ai-key
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-ai-key
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ai-key
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: homelab-virtual-key
+
+---
+# Source: paperless-ngx/charts/paperless-ngx/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: paperless-ngx
+  labels:
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: paperless-ngx-5.3.0
+  annotations:
+    gethomepage.dev/description: Paperless-ngx
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Knowledge
+    gethomepage.dev/icon: sh-paperless-ngx-light.webp
+    gethomepage.dev/name: Documents
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://paperless-ngx.paperless-ngx:80
+    gethomepage.dev/weight: "50"
+  namespace: paperless-ngx
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "paperless-ngx.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: paperless-ngx
+          namespace: paperless-ngx
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: paperless-ngx-postgres-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/paperless-ngx/paperless-ngx-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: paperless-ngx-postgres-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: paperless-ngx-postgres-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: paperless-ngx-postgres-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: paperless-ngx-postgres-recovery
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-recovery
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/paperless-ngx/paperless-ngx-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: paperless-ngx-postgres-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: paperless-ngx-postgres-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: paperless-ngx-postgres-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: paperless-ngx/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: paperless-ngx
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Paperless-ngx"
+  launchUrl: https://paperless-ngx.alexlebens.dev
+  description: "Document management system that transforms your physical documents into a searchable online archive."
+  callbackUrls:
+    - https://paperless-ngx.alexlebens.dev/accounts/oidc/pocket-id/login/callback/
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: ED83227E-003C-433A-A229-9A41DE1C3854
+  clientSecretRef:
+    name: paperless-ngx-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/paperless-ngx.webp
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: paperless-ngx-postgres-cluster
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: paperless-ngx-postgres-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: paperless-ngx/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-paperless-ngx-http-2xx
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-paperless-ngx-http-2xx
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://paperless-ngx.paperless-ngx:80
+
+---
+# Source: paperless-ngx/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-paperless-ngx-http-2xx
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-paperless-ngx-http-2xx
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://paperless-ngx.alexlebens.dev
+
+---
+# Source: paperless-ngx/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-paperless-ngx-http-2xx
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-paperless-ngx-http-2xx
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://paperless-ngx.alexlebens.dev
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-postgres-alert-rules
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-alert-rules
+    cnpg.io/cluster: paperless-ngx-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/paperless-ngx-postgres
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="paperless-ngx"} - cnpg_pg_replication_is_wal_receiver_up{namespace="paperless-ngx"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="paperless-ngx"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="paperless-ngx"} - cnpg_pg_replication_is_wal_receiver_up{namespace="paperless-ngx"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="paperless-ngx"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="paperless-ngx",pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "paperless-ngx/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="paperless-ngx",pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "paperless-ngx/paperless-ngx-postgres-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="paperless-ngx", persistentvolumeclaim=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="paperless-ngx",pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="paperless-ngx",pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="paperless-ngx",pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "paperless-ngx/paperless-ngx-postgres-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="paperless-ngx", pod=~"paperless-ngx-postgres-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: paperless-ngx
+            cnpg_cluster: paperless-ngx-postgres-cluster
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: paperless-ngx-valkey
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="paperless-ngx-valkey-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="paperless-ngx-valkey-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="paperless-ngx-valkey-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="paperless-ngx-valkey-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="paperless-ngx-valkey-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-consume-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-consume-backup
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="paperless-ngx", phase="Failed", pod=~"volsync-.*paperless-ngx-consume-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="paperless-ngx", owner_kind="Job", owner_name=~"volsync-.*paperless-ngx-consume-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: paperless-ngx-consume
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'paperless-ngx-consume'.
+              Target: paperless-ngx-consume-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-consume-backup-source-a", obj_namespace="paperless-ngx"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-consume-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: paperless-ngx-consume
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'paperless-ngx-consume' has not completed successfully in 36h (schedule: '10 10 * * *').
+              Target: paperless-ngx-consume-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-consume-backup-source-c", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-consume-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: paperless-ngx-consume
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'paperless-ngx-consume' has not completed successfully in 8d (schedule: '50 10 * * 4').
+              Target: paperless-ngx-consume-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-consume-backup-source-d", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-consume-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: paperless-ngx-consume
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'paperless-ngx-consume' has not completed successfully in 8d (schedule: '50 9 * * 4').
+              Target: paperless-ngx-consume-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-data-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="paperless-ngx", phase="Failed", pod=~"volsync-.*paperless-ngx-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="paperless-ngx", owner_kind="Job", owner_name=~"volsync-.*paperless-ngx-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: paperless-ngx-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'paperless-ngx-data'.
+              Target: paperless-ngx-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-data-backup-source-a", obj_namespace="paperless-ngx"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: paperless-ngx-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'paperless-ngx-data' has not completed successfully in 36h (schedule: '15 10 * * *').
+              Target: paperless-ngx-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-data-backup-source-c", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: paperless-ngx-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'paperless-ngx-data' has not completed successfully in 8d (schedule: '50 10 * * 5').
+              Target: paperless-ngx-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-data-backup-source-d", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: paperless-ngx-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'paperless-ngx-data' has not completed successfully in 8d (schedule: '50 9 * * 5').
+              Target: paperless-ngx-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-export-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-export-backup
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="paperless-ngx", phase="Failed", pod=~"volsync-.*paperless-ngx-export-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="paperless-ngx", owner_kind="Job", owner_name=~"volsync-.*paperless-ngx-export-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: paperless-ngx-export
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'paperless-ngx-export'.
+              Target: paperless-ngx-export-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-export-backup-source-a", obj_namespace="paperless-ngx"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-export-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: paperless-ngx-export
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'paperless-ngx-export' has not completed successfully in 36h (schedule: '20 10 * * *').
+              Target: paperless-ngx-export-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-export-backup-source-c", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-export-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: paperless-ngx-export
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'paperless-ngx-export' has not completed successfully in 8d (schedule: '50 10 * * 6').
+              Target: paperless-ngx-export-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-export-backup-source-d", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-export-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: paperless-ngx-export
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'paperless-ngx-export' has not completed successfully in 8d (schedule: '50 9 * * 6').
+              Target: paperless-ngx-export-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: paperless-ngx-media-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-media-backup
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="paperless-ngx", phase="Failed", pod=~"volsync-.*paperless-ngx-media-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="paperless-ngx", owner_kind="Job", owner_name=~"volsync-.*paperless-ngx-media-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: paperless-ngx-media
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'paperless-ngx-media'.
+              Target: paperless-ngx-media-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-media-backup-source-a", obj_namespace="paperless-ngx"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-media-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: paperless-ngx-media
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'paperless-ngx-media' has not completed successfully in 36h (schedule: '25 10 * * *').
+              Target: paperless-ngx-media-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-media-backup-source-c", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-media-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: paperless-ngx-media
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'paperless-ngx-media' has not completed successfully in 8d (schedule: '55 10 * * 0').
+              Target: paperless-ngx-media-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="paperless-ngx-media-backup-source-d", obj_namespace="paperless-ngx"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="paperless-ngx", job_name=~"volsync-.*paperless-ngx-media-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: paperless-ngx-media
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'paperless-ngx-media' has not completed successfully in 8d (schedule: '55 9 * * 0').
+              Target: paperless-ngx-media-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-consume-backup-source-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-source-a
+spec:
+  sourcePVC: paperless-ngx-consume
+  trigger:
+    schedule: 10 10 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: paperless-ngx-consume-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-consume-backup-source-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-source-c
+spec:
+  sourcePVC: paperless-ngx-consume
+  trigger:
+    schedule: 50 10 * * 4
+  restic:
+    pruneIntervalDays: 6
+    repository: paperless-ngx-consume-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-consume/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-consume-backup-source-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-consume-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-consume-backup-source-d
+spec:
+  sourcePVC: paperless-ngx-consume
+  trigger:
+    schedule: 50 9 * * 4
+  restic:
+    pruneIntervalDays: 34
+    repository: paperless-ngx-consume-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-data-backup-source-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-source-a
+spec:
+  sourcePVC: paperless-ngx-data
+  trigger:
+    schedule: 15 10 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: paperless-ngx-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-data-backup-source-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-source-c
+spec:
+  sourcePVC: paperless-ngx-data
+  trigger:
+    schedule: 50 10 * * 5
+  restic:
+    pruneIntervalDays: 6
+    repository: paperless-ngx-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-data-backup-source-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-data-backup-source-d
+spec:
+  sourcePVC: paperless-ngx-data
+  trigger:
+    schedule: 50 9 * * 5
+  restic:
+    pruneIntervalDays: 34
+    repository: paperless-ngx-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-export-backup-source-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-source-a
+spec:
+  sourcePVC: paperless-ngx-export
+  trigger:
+    schedule: 20 10 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: paperless-ngx-export-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-export-backup-source-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-source-c
+spec:
+  sourcePVC: paperless-ngx-export
+  trigger:
+    schedule: 50 10 * * 6
+  restic:
+    pruneIntervalDays: 6
+    repository: paperless-ngx-export-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-export/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-export-backup-source-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-export-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-export-backup-source-d
+spec:
+  sourcePVC: paperless-ngx-export
+  trigger:
+    schedule: 50 9 * * 6
+  restic:
+    pruneIntervalDays: 34
+    repository: paperless-ngx-export-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-media-backup-source-a
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-source-a
+spec:
+  sourcePVC: paperless-ngx-media
+  trigger:
+    schedule: 25 10 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: paperless-ngx-media-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-media-backup-source-c
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-source-c
+spec:
+  sourcePVC: paperless-ngx-media
+  trigger:
+    schedule: 55 10 * * 0
+  restic:
+    pruneIntervalDays: 6
+    repository: paperless-ngx-media-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/volsync-target-media/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: paperless-ngx-media-backup-source-d
+  namespace: paperless-ngx
+  labels:
+    helm.sh/chart: volsync-target-media-5.0.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: paperless-ngx-media-backup-source-d
+spec:
+  sourcePVC: paperless-ngx-media
+  trigger:
+    schedule: 55 9 * * 0
+  restic:
+    pruneIntervalDays: 34
+    repository: paperless-ngx-media-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: paperless-ngx/charts/postgres-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: paperless-ngx-postgres-scheduled-backup
+  namespace: paperless-ngx
+  labels:
+    app.kubernetes.io/name: paperless-ngx-postgres-scheduled-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 45 6 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: paperless-ngx-postgres-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: paperless-ngx-postgres-backup
+
+---
+# Source: paperless-ngx/charts/valkey/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: paperless-ngx-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - paperless-ngx
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: paperless-ngx
+      app.kubernetes.io/component: metrics
+
+---
+# Source: paperless-ngx/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: paperless-ngx
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: paperless-ngx
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: paperless-ngx
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "paperless-ngx"
+            - name: namespace
+              value: "paperless-ngx"
+            - name: argocdApp
+              value: "paperless-ngx"
+
+---
+# Source: paperless-ngx/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: paperless-ngx
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: paperless-ngx
+    app.kubernetes.io/instance: paperless-ngx
+    app.kubernetes.io/part-of: paperless-ngx
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/paperless-ngx

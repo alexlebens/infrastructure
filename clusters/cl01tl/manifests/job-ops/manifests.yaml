@@ -1,0 +1,852 @@
+---
+# Source: job-ops/charts/job-ops/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: job-ops
+  labels:
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops
+    helm.sh/chart: job-ops-5.3.0
+  namespace: job-ops
+
+
+
+
+
+---
+# Source: job-ops/charts/job-ops/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: job-ops-data
+  labels:
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops
+    helm.sh/chart: job-ops-5.3.0
+  namespace: job-ops
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "5Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: job-ops/charts/job-ops/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: job-ops
+  labels:
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops
+    app.kubernetes.io/service: job-ops
+    helm.sh/chart: job-ops-5.3.0
+  namespace: job-ops
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 3001
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/name: job-ops
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: job-ops/charts/job-ops/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: job-ops
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops
+    helm.sh/chart: job-ops-5.3.0
+  namespace: job-ops
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: job-ops
+      app.kubernetes.io/name: job-ops
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: job-ops
+        app.kubernetes.io/name: job-ops
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: job-ops
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: NODE_ENV
+            value: production
+          - name: PORT
+            value: "3001"
+          - name: TZ
+            value: America/Chicago
+          - name: PYTHON_PATH
+            value: /usr/bin/python3
+          - name: CODEX_HOME
+            value: /app/codex-home
+          - name: JOBOPS_PUBLIC_BASE_URL
+            value: https://job-ops.alexlebens.dev
+          - name: LLM_PROVIDER
+            value: openai_compatible
+          - name: LLM_BASE_URL
+            value: http://ai-gateway.ai-gateway:8080/v1
+          - name: MODEL
+            value: gemma4
+          - name: LLM_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: apiKey
+                name: job-ops-ai-gateway
+          - name: RXRESUME_URL
+            value: http://reactive-resume.reactive-resume:80
+          - name: RXRESUME_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: rxresume-api-key
+                name: job-ops-secret
+          - name: GMAIL_OAUTH_REDIRECT_URI
+            value: https://job-ops.alexlebens.dev/oauth/gmail/callback
+          - name: GMAIL_OAUTH_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: gmail-oauth-client-id
+                name: job-ops-secret
+          - name: GMAIL_OAUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: gmail-oauth-client-secret
+                name: job-ops-secret
+          - name: SSO_REDIRECT_BASE_URL
+            value: https://job-ops.alexlebens.dev
+          - name: SSO_OIDC_ISSUER_URL
+            value: https://auth.alexlebens.dev
+          - name: SSO_OIDC_DISPLAY_NAME
+            value: AlexAuth
+          - name: SSO_OIDC_ALLOW_SIGNUP
+            value: "true"
+          - name: SSO_OIDC_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: clientId
+                name: job-ops-oidc-secret
+          - name: SSO_OIDC_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: clientSecret
+                name: job-ops-oidc-secret
+          image: ghcr.io/dakheera47/job-ops:v0.14.0@sha256:4e94e734b03030a6299b4562d9d52b21185d7e3b797342bb30926039dfc92ab1
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 3001
+            periodSeconds: 30
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 3001
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 500Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /app/codex-home
+            name: codex-home
+          - mountPath: /app/data
+            name: data
+          - mountPath: /root/.npm
+            name: npm-cache
+          - mountPath: /root/.cache/Tectonic
+            name: tectonic-cache
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: codex-home
+        - name: data
+          persistentVolumeClaim:
+            claimName: job-ops-data
+        - emptyDir: {}
+          name: npm-cache
+        - emptyDir: {}
+          name: tectonic-cache
+        - emptyDir: {}
+          name: tmp
+
+
+  
+
+---
+# Source: job-ops/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-oidc-secret
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: job-ops-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/job-ops
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/job-ops
+        property: clientSecret
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-data-backup-secret-a
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/job-ops/job-ops-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-data-backup-secret-c
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/job-ops/job-ops-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-data-backup-secret-d
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/job-ops/job-ops-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: job-ops/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-secret
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: job-ops-secret
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: rxresume-api-key
+      remoteRef:
+        key: /cl01tl/reactive-resume/api-key
+        property: job-ops
+    - secretKey: gmail-oauth-client-id
+      remoteRef:
+        key: /google/gmail/job-ops
+        property: gmail-oauth-client-id
+    - secretKey: gmail-oauth-client-secret
+      remoteRef:
+        key: /google/gmail/job-ops
+        property: gmail-oauth-client-secret
+
+
+---
+# Source: job-ops/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: job-ops-ai-gateway
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: job-ops-ai-gateway
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: apiKey
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: homelab-virtual-key
+
+---
+# Source: job-ops/charts/job-ops/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: job-ops
+  labels:
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops
+    helm.sh/chart: job-ops-5.3.0
+  annotations:
+    gethomepage.dev/description: Job Hunting Pipeline
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Applications
+    gethomepage.dev/icon: mdi-briefcase-search
+    gethomepage.dev/name: Job Ops
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://job-ops.job-ops:80/health
+    gethomepage.dev/weight: "450"
+  namespace: job-ops
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "job-ops.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: job-ops
+          namespace: job-ops
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: job-ops/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: job-ops
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: job-ops
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Job Ops"
+  launchUrl: https://job-ops.alexlebens.dev
+  description: "Self-hosted job application management and pipeline tool."
+  callbackUrls:
+    - https://job-ops.alexlebens.dev/sso/callback/oidc
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 91D393A9-0DE0-E528-9A3B-6E6BBC83E969
+  clientSecretRef:
+    name: job-ops-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/job-ops.webp
+
+---
+# Source: job-ops/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-job-ops-http-2xx
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-job-ops-http-2xx
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://job-ops.job-ops:80/health
+
+---
+# Source: job-ops/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-job-ops-http-2xx
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-job-ops-http-2xx
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://job-ops.alexlebens.dev
+
+---
+# Source: job-ops/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-job-ops-http-2xx
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-job-ops-http-2xx
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://job-ops.alexlebens.dev
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: job-ops-data-backup
+  namespace: job-ops
+  labels:
+    app.kubernetes.io/name: job-ops-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="job-ops", phase="Failed", pod=~"volsync-.*job-ops-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="job-ops", owner_kind="Job", owner_name=~"volsync-.*job-ops-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: job-ops-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'job-ops-data'.
+              Target: job-ops-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="job-ops-data-backup-source-a", obj_namespace="job-ops"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="job-ops", job_name=~"volsync-.*job-ops-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: job-ops-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'job-ops-data' has not completed successfully in 36h (schedule: '10 9 * * *').
+              Target: job-ops-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="job-ops-data-backup-source-c", obj_namespace="job-ops"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="job-ops", job_name=~"volsync-.*job-ops-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: job-ops-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'job-ops-data' has not completed successfully in 8d (schedule: '40 10 * * 6').
+              Target: job-ops-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="job-ops-data-backup-source-d", obj_namespace="job-ops"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="job-ops", job_name=~"volsync-.*job-ops-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: job-ops-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'job-ops-data' has not completed successfully in 8d (schedule: '40 9 * * 6').
+              Target: job-ops-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: job-ops-data-backup-source-a
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-source-a
+spec:
+  sourcePVC: job-ops-data
+  trigger:
+    schedule: 10 9 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: job-ops-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: job-ops-data-backup-source-c
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-source-c
+spec:
+  sourcePVC: job-ops-data
+  trigger:
+    schedule: 40 10 * * 6
+  restic:
+    pruneIntervalDays: 6
+    repository: job-ops-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: job-ops/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: job-ops-data-backup-source-d
+  namespace: job-ops
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: job-ops-data-backup-source-d
+spec:
+  sourcePVC: job-ops-data
+  trigger:
+    schedule: 40 9 * * 6
+  restic:
+    pruneIntervalDays: 34
+    repository: job-ops-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: job-ops/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: job-ops
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: job-ops
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: job-ops
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "job-ops"
+            - name: namespace
+              value: "job-ops"
+            - name: argocdApp
+              value: "job-ops"
+
+---
+# Source: job-ops/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: job-ops
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: job-ops
+    app.kubernetes.io/instance: job-ops
+    app.kubernetes.io/part-of: job-ops
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/job-ops

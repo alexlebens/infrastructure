@@ -1,0 +1,194 @@
+---
+# Source: cloudflare-ddns/charts/cloudflare-ddns-dev/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloudflare-ddns
+  labels:
+    app.kubernetes.io/instance: cloudflare-ddns
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflare-ddns
+    helm.sh/chart: cloudflare-ddns-dev-5.3.0
+  namespace: cloudflare-ddns
+
+
+
+
+
+---
+# Source: cloudflare-ddns/charts/cloudflare-ddns-dev/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflare-ddns
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: cloudflare-ddns
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflare-ddns
+    helm.sh/chart: cloudflare-ddns-dev-5.3.0
+  namespace: cloudflare-ddns
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: cloudflare-ddns
+      app.kubernetes.io/name: cloudflare-ddns
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: cloudflare-ddns
+        app.kubernetes.io/name: cloudflare-ddns
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: cloudflare-ddns
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: IP6_PROVIDER
+            value: none
+          envFrom:
+          - secretRef:
+              name: cloudflare-ddns-dev
+          image: favonia/cloudflare-ddns:1.18.0@sha256:345b41895a8846d74c62d30bd27e61101a754f8ab8da10c68115823883803afb
+          name: main
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: tmp
+
+
+
+
+
+
+
+
+
+
+
+
+---
+# Source: cloudflare-ddns/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: cloudflare-ddns-dev
+  namespace: cloudflare-ddns
+  labels:
+    app.kubernetes.io/name: cloudflare-ddns-dev
+    app.kubernetes.io/instance: cloudflare-ddns
+    app.kubernetes.io/part-of: cloudflare-ddns
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        SHOUTRRR: "{{ .endpoint }}/{{ .topic }}"
+        DOMAINS: ddns.alexlebens.dev
+  data:
+    - secretKey: CLOUDFLARE_API_TOKEN
+      remoteRef:
+        key: /cloudflare/cl01tl-ddns
+        property: token
+    - secretKey: endpoint
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: internal-endpoint-credential
+    - secretKey: topic
+      remoteRef:
+        key: /cl01tl/ntfy/topics
+        property: cloudflare
+
+---
+# Source: cloudflare-ddns/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: cloudflare-ddns
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: cloudflare-ddns
+    app.kubernetes.io/instance: cloudflare-ddns
+    app.kubernetes.io/part-of: cloudflare-ddns
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: cloudflare-ddns
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "cloudflare-ddns"
+            - name: namespace
+              value: "cloudflare-ddns"
+            - name: argocdApp
+              value: "cloudflare-ddns"
+
+---
+# Source: cloudflare-ddns/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: cloudflare-ddns
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: cloudflare-ddns
+    app.kubernetes.io/instance: cloudflare-ddns
+    app.kubernetes.io/part-of: cloudflare-ddns
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/cloudflare-ddns

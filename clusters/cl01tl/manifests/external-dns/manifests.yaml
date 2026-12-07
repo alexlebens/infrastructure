@@ -1,0 +1,5057 @@
+---
+# Source: external-dns/charts/external-dns-unifi/crds/dnsendpoints.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/2007
+  name: dnsendpoints.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSEndpoint
+    listKind: DNSEndpointList
+    plural: dnsendpoints
+    singular: dnsendpoint
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            DNSEndpoint is a contract that a user-specified CRD must implement to be used as a source for external-dns.
+            The user-specified CRD should also have the status sub-resource.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSEndpointSpec defines the desired state of DNSEndpoint
+              properties:
+                endpoints:
+                  description: Endpoints is the list of DNS records this resource declares.
+                  items:
+                    description: Endpoint is a high-level way of a connection between a service and an IP
+                    properties:
+                      dnsName:
+                        description: |-
+                          DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                          written as an absolute name with a trailing dot.
+                        maxLength: 254
+                        minLength: 1
+                        pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                        type: string
+                        x-kubernetes-validations:
+                          - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                            rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels stores labels defined for the Endpoint
+                        type: object
+                      providerSpecific:
+                        description: ProviderSpecific stores provider specific config
+                        items:
+                          description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                          properties:
+                            name:
+                              description: |-
+                                Name of the provider-specific property. Accepted names are provider
+                                dependent; see the tutorial for the provider in use.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            value:
+                              description: Value of the provider-specific property.
+                              maxLength: 4096
+                              type: string
+                          required:
+                            - name
+                          type: object
+                        maxItems: 100
+                        type: array
+                      recordTTL:
+                        description: |-
+                          RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                          the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                        format: int64
+                        maximum: 2147483647
+                        minimum: 0
+                        type: integer
+                      recordType:
+                        description: RecordType is the DNS record type.
+                        enum:
+                          - A
+                          - AAAA
+                          - CNAME
+                          - DNAME
+                          - MX
+                          - NAPTR
+                          - NS
+                          - PTR
+                          - SRV
+                          - TLSA
+                          - TXT
+                        type: string
+                      setIdentifier:
+                        description: |-
+                          SetIdentifier distinguishes multiple records with the same name and type
+                          (e.g. Route53 records with routing policies other than 'simple').
+                        maxLength: 255
+                        type: string
+                      targets:
+                        description: |-
+                          Targets are the values the DNS record points to. Leaving it empty is only
+                          meaningful when --default-targets is configured.
+                        items:
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        maxItems: 1000
+                        type: array
+                    required:
+                      - dnsName
+                      - recordType
+                    type: object
+                    x-kubernetes-validations:
+                      - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                        rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: NAPTR targets must be absolute and end with a dot
+                        rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                        rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+                  maxItems: 1000
+                  type: array
+              type: object
+            status:
+              description: DNSEndpointStatus defines the observed state of DNSEndpoint
+              properties:
+                observedGeneration:
+                  description: The generation observed by the external-dns controller.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-unifi/crds/dnsrecords.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/5372
+  name: dnsrecords.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSRecord
+    listKind: DNSRecordList
+    plural: dnsrecords
+    singular: dnsrecord
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.endpoint.dnsName
+          name: DNS Name
+          type: string
+        - jsonPath: .spec.endpoint.recordType
+          name: Type
+          type: string
+        - jsonPath: .spec.endpoint.setIdentifier
+          name: Set ID
+          type: string
+        - jsonPath: .spec.endpoint.targets
+          name: Targets
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+          name: Status
+          type: string
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSRecordSpec defines the desired state of DNSRecord
+              properties:
+                endpoint:
+                  description: Endpoint is a high-level way of a connection between a service and an IP
+                  properties:
+                    dnsName:
+                      description: |-
+                        DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                        written as an absolute name with a trailing dot.
+                      maxLength: 254
+                      minLength: 1
+                      pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                      type: string
+                      x-kubernetes-validations:
+                        - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                          rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: Labels stores labels defined for the Endpoint
+                      type: object
+                    providerSpecific:
+                      description: ProviderSpecific stores provider specific config
+                      items:
+                        description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                        properties:
+                          name:
+                            description: |-
+                              Name of the provider-specific property. Accepted names are provider
+                              dependent; see the tutorial for the provider in use.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          value:
+                            description: Value of the provider-specific property.
+                            maxLength: 4096
+                            type: string
+                        required:
+                          - name
+                        type: object
+                      maxItems: 100
+                      type: array
+                    recordTTL:
+                      description: |-
+                        RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                        the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                      format: int64
+                      maximum: 2147483647
+                      minimum: 0
+                      type: integer
+                    recordType:
+                      description: RecordType is the DNS record type.
+                      enum:
+                        - A
+                        - AAAA
+                        - CNAME
+                        - DNAME
+                        - MX
+                        - NAPTR
+                        - NS
+                        - PTR
+                        - SRV
+                        - TLSA
+                        - TXT
+                      type: string
+                    setIdentifier:
+                      description: |-
+                        SetIdentifier distinguishes multiple records with the same name and type
+                        (e.g. Route53 records with routing policies other than 'simple').
+                      maxLength: 255
+                      type: string
+                    targets:
+                      description: |-
+                        Targets are the values the DNS record points to. Leaving it empty is only
+                        meaningful when --default-targets is configured.
+                      items:
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                  required:
+                    - dnsName
+                    - recordType
+                  type: object
+                  x-kubernetes-validations:
+                    - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                      rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: NAPTR targets must be absolute and end with a dot
+                      rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                      rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+              required:
+                - endpoint
+              type: object
+            status:
+              description: DNSRecordStatus defines the observed state of DNSRecord
+              properties:
+                conditions:
+                  description: Conditions represent the latest available observations of the DNSRecord state.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/crds/dnsendpoints.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/2007
+  name: dnsendpoints.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSEndpoint
+    listKind: DNSEndpointList
+    plural: dnsendpoints
+    singular: dnsendpoint
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            DNSEndpoint is a contract that a user-specified CRD must implement to be used as a source for external-dns.
+            The user-specified CRD should also have the status sub-resource.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSEndpointSpec defines the desired state of DNSEndpoint
+              properties:
+                endpoints:
+                  description: Endpoints is the list of DNS records this resource declares.
+                  items:
+                    description: Endpoint is a high-level way of a connection between a service and an IP
+                    properties:
+                      dnsName:
+                        description: |-
+                          DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                          written as an absolute name with a trailing dot.
+                        maxLength: 254
+                        minLength: 1
+                        pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                        type: string
+                        x-kubernetes-validations:
+                          - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                            rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels stores labels defined for the Endpoint
+                        type: object
+                      providerSpecific:
+                        description: ProviderSpecific stores provider specific config
+                        items:
+                          description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                          properties:
+                            name:
+                              description: |-
+                                Name of the provider-specific property. Accepted names are provider
+                                dependent; see the tutorial for the provider in use.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            value:
+                              description: Value of the provider-specific property.
+                              maxLength: 4096
+                              type: string
+                          required:
+                            - name
+                          type: object
+                        maxItems: 100
+                        type: array
+                      recordTTL:
+                        description: |-
+                          RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                          the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                        format: int64
+                        maximum: 2147483647
+                        minimum: 0
+                        type: integer
+                      recordType:
+                        description: RecordType is the DNS record type.
+                        enum:
+                          - A
+                          - AAAA
+                          - CNAME
+                          - DNAME
+                          - MX
+                          - NAPTR
+                          - NS
+                          - PTR
+                          - SRV
+                          - TLSA
+                          - TXT
+                        type: string
+                      setIdentifier:
+                        description: |-
+                          SetIdentifier distinguishes multiple records with the same name and type
+                          (e.g. Route53 records with routing policies other than 'simple').
+                        maxLength: 255
+                        type: string
+                      targets:
+                        description: |-
+                          Targets are the values the DNS record points to. Leaving it empty is only
+                          meaningful when --default-targets is configured.
+                        items:
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        maxItems: 1000
+                        type: array
+                    required:
+                      - dnsName
+                      - recordType
+                    type: object
+                    x-kubernetes-validations:
+                      - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                        rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: NAPTR targets must be absolute and end with a dot
+                        rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                        rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+                  maxItems: 1000
+                  type: array
+              type: object
+            status:
+              description: DNSEndpointStatus defines the observed state of DNSEndpoint
+              properties:
+                observedGeneration:
+                  description: The generation observed by the external-dns controller.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/crds/dnsrecords.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/5372
+  name: dnsrecords.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSRecord
+    listKind: DNSRecordList
+    plural: dnsrecords
+    singular: dnsrecord
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.endpoint.dnsName
+          name: DNS Name
+          type: string
+        - jsonPath: .spec.endpoint.recordType
+          name: Type
+          type: string
+        - jsonPath: .spec.endpoint.setIdentifier
+          name: Set ID
+          type: string
+        - jsonPath: .spec.endpoint.targets
+          name: Targets
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+          name: Status
+          type: string
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSRecordSpec defines the desired state of DNSRecord
+              properties:
+                endpoint:
+                  description: Endpoint is a high-level way of a connection between a service and an IP
+                  properties:
+                    dnsName:
+                      description: |-
+                        DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                        written as an absolute name with a trailing dot.
+                      maxLength: 254
+                      minLength: 1
+                      pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                      type: string
+                      x-kubernetes-validations:
+                        - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                          rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: Labels stores labels defined for the Endpoint
+                      type: object
+                    providerSpecific:
+                      description: ProviderSpecific stores provider specific config
+                      items:
+                        description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                        properties:
+                          name:
+                            description: |-
+                              Name of the provider-specific property. Accepted names are provider
+                              dependent; see the tutorial for the provider in use.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          value:
+                            description: Value of the provider-specific property.
+                            maxLength: 4096
+                            type: string
+                        required:
+                          - name
+                        type: object
+                      maxItems: 100
+                      type: array
+                    recordTTL:
+                      description: |-
+                        RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                        the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                      format: int64
+                      maximum: 2147483647
+                      minimum: 0
+                      type: integer
+                    recordType:
+                      description: RecordType is the DNS record type.
+                      enum:
+                        - A
+                        - AAAA
+                        - CNAME
+                        - DNAME
+                        - MX
+                        - NAPTR
+                        - NS
+                        - PTR
+                        - SRV
+                        - TLSA
+                        - TXT
+                      type: string
+                    setIdentifier:
+                      description: |-
+                        SetIdentifier distinguishes multiple records with the same name and type
+                        (e.g. Route53 records with routing policies other than 'simple').
+                      maxLength: 255
+                      type: string
+                    targets:
+                      description: |-
+                        Targets are the values the DNS record points to. Leaving it empty is only
+                        meaningful when --default-targets is configured.
+                      items:
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                  required:
+                    - dnsName
+                    - recordType
+                  type: object
+                  x-kubernetes-validations:
+                    - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                      rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: NAPTR targets must be absolute and end with a dot
+                      rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                      rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+              required:
+                - endpoint
+              type: object
+            status:
+              description: DNSRecordStatus defines the observed state of DNSRecord
+              properties:
+                conditions:
+                  description: Conditions represent the latest available observations of the DNSRecord state.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/crds/dnsendpoints.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/2007
+  name: dnsendpoints.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSEndpoint
+    listKind: DNSEndpointList
+    plural: dnsendpoints
+    singular: dnsendpoint
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            DNSEndpoint is a contract that a user-specified CRD must implement to be used as a source for external-dns.
+            The user-specified CRD should also have the status sub-resource.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSEndpointSpec defines the desired state of DNSEndpoint
+              properties:
+                endpoints:
+                  description: Endpoints is the list of DNS records this resource declares.
+                  items:
+                    description: Endpoint is a high-level way of a connection between a service and an IP
+                    properties:
+                      dnsName:
+                        description: |-
+                          DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                          written as an absolute name with a trailing dot.
+                        maxLength: 254
+                        minLength: 1
+                        pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                        type: string
+                        x-kubernetes-validations:
+                          - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                            rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels stores labels defined for the Endpoint
+                        type: object
+                      providerSpecific:
+                        description: ProviderSpecific stores provider specific config
+                        items:
+                          description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                          properties:
+                            name:
+                              description: |-
+                                Name of the provider-specific property. Accepted names are provider
+                                dependent; see the tutorial for the provider in use.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            value:
+                              description: Value of the provider-specific property.
+                              maxLength: 4096
+                              type: string
+                          required:
+                            - name
+                          type: object
+                        maxItems: 100
+                        type: array
+                      recordTTL:
+                        description: |-
+                          RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                          the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                        format: int64
+                        maximum: 2147483647
+                        minimum: 0
+                        type: integer
+                      recordType:
+                        description: RecordType is the DNS record type.
+                        enum:
+                          - A
+                          - AAAA
+                          - CNAME
+                          - DNAME
+                          - MX
+                          - NAPTR
+                          - NS
+                          - PTR
+                          - SRV
+                          - TLSA
+                          - TXT
+                        type: string
+                      setIdentifier:
+                        description: |-
+                          SetIdentifier distinguishes multiple records with the same name and type
+                          (e.g. Route53 records with routing policies other than 'simple').
+                        maxLength: 255
+                        type: string
+                      targets:
+                        description: |-
+                          Targets are the values the DNS record points to. Leaving it empty is only
+                          meaningful when --default-targets is configured.
+                        items:
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        maxItems: 1000
+                        type: array
+                    required:
+                      - dnsName
+                      - recordType
+                    type: object
+                    x-kubernetes-validations:
+                      - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                        rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: NAPTR targets must be absolute and end with a dot
+                        rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                        rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+                  maxItems: 1000
+                  type: array
+              type: object
+            status:
+              description: DNSEndpointStatus defines the observed state of DNSEndpoint
+              properties:
+                observedGeneration:
+                  description: The generation observed by the external-dns controller.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/crds/dnsrecords.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/5372
+  name: dnsrecords.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSRecord
+    listKind: DNSRecordList
+    plural: dnsrecords
+    singular: dnsrecord
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.endpoint.dnsName
+          name: DNS Name
+          type: string
+        - jsonPath: .spec.endpoint.recordType
+          name: Type
+          type: string
+        - jsonPath: .spec.endpoint.setIdentifier
+          name: Set ID
+          type: string
+        - jsonPath: .spec.endpoint.targets
+          name: Targets
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+          name: Status
+          type: string
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSRecordSpec defines the desired state of DNSRecord
+              properties:
+                endpoint:
+                  description: Endpoint is a high-level way of a connection between a service and an IP
+                  properties:
+                    dnsName:
+                      description: |-
+                        DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                        written as an absolute name with a trailing dot.
+                      maxLength: 254
+                      minLength: 1
+                      pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                      type: string
+                      x-kubernetes-validations:
+                        - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                          rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: Labels stores labels defined for the Endpoint
+                      type: object
+                    providerSpecific:
+                      description: ProviderSpecific stores provider specific config
+                      items:
+                        description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                        properties:
+                          name:
+                            description: |-
+                              Name of the provider-specific property. Accepted names are provider
+                              dependent; see the tutorial for the provider in use.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          value:
+                            description: Value of the provider-specific property.
+                            maxLength: 4096
+                            type: string
+                        required:
+                          - name
+                        type: object
+                      maxItems: 100
+                      type: array
+                    recordTTL:
+                      description: |-
+                        RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                        the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                      format: int64
+                      maximum: 2147483647
+                      minimum: 0
+                      type: integer
+                    recordType:
+                      description: RecordType is the DNS record type.
+                      enum:
+                        - A
+                        - AAAA
+                        - CNAME
+                        - DNAME
+                        - MX
+                        - NAPTR
+                        - NS
+                        - PTR
+                        - SRV
+                        - TLSA
+                        - TXT
+                      type: string
+                    setIdentifier:
+                      description: |-
+                        SetIdentifier distinguishes multiple records with the same name and type
+                        (e.g. Route53 records with routing policies other than 'simple').
+                      maxLength: 255
+                      type: string
+                    targets:
+                      description: |-
+                        Targets are the values the DNS record points to. Leaving it empty is only
+                        meaningful when --default-targets is configured.
+                      items:
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                  required:
+                    - dnsName
+                    - recordType
+                  type: object
+                  x-kubernetes-validations:
+                    - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                      rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: NAPTR targets must be absolute and end with a dot
+                      rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                      rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+              required:
+                - endpoint
+              type: object
+            status:
+              description: DNSRecordStatus defines the observed state of DNSRecord
+              properties:
+                conditions:
+                  description: Conditions represent the latest available observations of the DNSRecord state.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/crds/dnsendpoints.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/2007
+  name: dnsendpoints.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSEndpoint
+    listKind: DNSEndpointList
+    plural: dnsendpoints
+    singular: dnsendpoint
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            DNSEndpoint is a contract that a user-specified CRD must implement to be used as a source for external-dns.
+            The user-specified CRD should also have the status sub-resource.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSEndpointSpec defines the desired state of DNSEndpoint
+              properties:
+                endpoints:
+                  description: Endpoints is the list of DNS records this resource declares.
+                  items:
+                    description: Endpoint is a high-level way of a connection between a service and an IP
+                    properties:
+                      dnsName:
+                        description: |-
+                          DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                          written as an absolute name with a trailing dot.
+                        maxLength: 254
+                        minLength: 1
+                        pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                        type: string
+                        x-kubernetes-validations:
+                          - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                            rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels stores labels defined for the Endpoint
+                        type: object
+                      providerSpecific:
+                        description: ProviderSpecific stores provider specific config
+                        items:
+                          description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                          properties:
+                            name:
+                              description: |-
+                                Name of the provider-specific property. Accepted names are provider
+                                dependent; see the tutorial for the provider in use.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            value:
+                              description: Value of the provider-specific property.
+                              maxLength: 4096
+                              type: string
+                          required:
+                            - name
+                          type: object
+                        maxItems: 100
+                        type: array
+                      recordTTL:
+                        description: |-
+                          RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                          the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                        format: int64
+                        maximum: 2147483647
+                        minimum: 0
+                        type: integer
+                      recordType:
+                        description: RecordType is the DNS record type.
+                        enum:
+                          - A
+                          - AAAA
+                          - CNAME
+                          - DNAME
+                          - MX
+                          - NAPTR
+                          - NS
+                          - PTR
+                          - SRV
+                          - TLSA
+                          - TXT
+                        type: string
+                      setIdentifier:
+                        description: |-
+                          SetIdentifier distinguishes multiple records with the same name and type
+                          (e.g. Route53 records with routing policies other than 'simple').
+                        maxLength: 255
+                        type: string
+                      targets:
+                        description: |-
+                          Targets are the values the DNS record points to. Leaving it empty is only
+                          meaningful when --default-targets is configured.
+                        items:
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        maxItems: 1000
+                        type: array
+                    required:
+                      - dnsName
+                      - recordType
+                    type: object
+                    x-kubernetes-validations:
+                      - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                        rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: NAPTR targets must be absolute and end with a dot
+                        rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                        rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+                  maxItems: 1000
+                  type: array
+              type: object
+            status:
+              description: DNSEndpointStatus defines the observed state of DNSEndpoint
+              properties:
+                observedGeneration:
+                  description: The generation observed by the external-dns controller.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/crds/dnsrecords.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/5372
+  name: dnsrecords.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSRecord
+    listKind: DNSRecordList
+    plural: dnsrecords
+    singular: dnsrecord
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.endpoint.dnsName
+          name: DNS Name
+          type: string
+        - jsonPath: .spec.endpoint.recordType
+          name: Type
+          type: string
+        - jsonPath: .spec.endpoint.setIdentifier
+          name: Set ID
+          type: string
+        - jsonPath: .spec.endpoint.targets
+          name: Targets
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+          name: Status
+          type: string
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSRecordSpec defines the desired state of DNSRecord
+              properties:
+                endpoint:
+                  description: Endpoint is a high-level way of a connection between a service and an IP
+                  properties:
+                    dnsName:
+                      description: |-
+                        DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                        written as an absolute name with a trailing dot.
+                      maxLength: 254
+                      minLength: 1
+                      pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                      type: string
+                      x-kubernetes-validations:
+                        - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                          rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: Labels stores labels defined for the Endpoint
+                      type: object
+                    providerSpecific:
+                      description: ProviderSpecific stores provider specific config
+                      items:
+                        description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                        properties:
+                          name:
+                            description: |-
+                              Name of the provider-specific property. Accepted names are provider
+                              dependent; see the tutorial for the provider in use.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          value:
+                            description: Value of the provider-specific property.
+                            maxLength: 4096
+                            type: string
+                        required:
+                          - name
+                        type: object
+                      maxItems: 100
+                      type: array
+                    recordTTL:
+                      description: |-
+                        RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                        the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                      format: int64
+                      maximum: 2147483647
+                      minimum: 0
+                      type: integer
+                    recordType:
+                      description: RecordType is the DNS record type.
+                      enum:
+                        - A
+                        - AAAA
+                        - CNAME
+                        - DNAME
+                        - MX
+                        - NAPTR
+                        - NS
+                        - PTR
+                        - SRV
+                        - TLSA
+                        - TXT
+                      type: string
+                    setIdentifier:
+                      description: |-
+                        SetIdentifier distinguishes multiple records with the same name and type
+                        (e.g. Route53 records with routing policies other than 'simple').
+                      maxLength: 255
+                      type: string
+                    targets:
+                      description: |-
+                        Targets are the values the DNS record points to. Leaving it empty is only
+                        meaningful when --default-targets is configured.
+                      items:
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                  required:
+                    - dnsName
+                    - recordType
+                  type: object
+                  x-kubernetes-validations:
+                    - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                      rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: NAPTR targets must be absolute and end with a dot
+                      rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                      rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+              required:
+                - endpoint
+              type: object
+            status:
+              description: DNSRecordStatus defines the observed state of DNSRecord
+              properties:
+                conditions:
+                  description: Conditions represent the latest available observations of the DNSRecord state.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns-pdns-cluster
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns-pdns-ps08rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns-pdns-ps09rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns-unifi
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns-pdns-cluster
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list","watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints/status"]
+    verbs: ["update"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["traefik.containo.us", "traefik.io"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+    verbs: ["get","watch","list"]
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns-pdns-ps08rp
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list","watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints/status"]
+    verbs: ["update"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["traefik.containo.us", "traefik.io"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+    verbs: ["get","watch","list"]
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns-pdns-ps09rp
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list","watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints/status"]
+    verbs: ["update"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["traefik.containo.us", "traefik.io"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+    verbs: ["get","watch","list"]
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns-unifi
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list","watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints/status"]
+    verbs: ["update"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["traefik.containo.us", "traefik.io"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+    verbs: ["get","watch","list"]
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-pdns-cluster-viewer
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-pdns-cluster
+subjects:
+  - kind: ServiceAccount
+    name: external-dns-pdns-cluster
+    namespace: external-dns
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-pdns-ps08rp-viewer
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-pdns-ps08rp
+subjects:
+  - kind: ServiceAccount
+    name: external-dns-pdns-ps08rp
+    namespace: external-dns
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-pdns-ps09rp-viewer
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-pdns-ps09rp
+subjects:
+  - kind: ServiceAccount
+    name: external-dns-pdns-ps09rp
+    namespace: external-dns
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-unifi-viewer
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-unifi
+subjects:
+  - kind: ServiceAccount
+    name: external-dns-unifi
+    namespace: external-dns
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-dns-pdns-cluster
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+  ports:
+    - name: http
+      port: 7979
+      targetPort: http
+      protocol: TCP
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-dns-pdns-ps08rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+  ports:
+    - name: http
+      port: 7979
+      targetPort: http
+      protocol: TCP
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-dns-pdns-ps09rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+  ports:
+    - name: http
+      port: 7979
+      targetPort: http
+      protocol: TCP
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-dns-unifi
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+  ports:
+    - name: http
+      port: 7979
+      targetPort: http
+      protocol: TCP
+    - name: http-webhook
+      port: 8080
+      targetPort: http-webhook
+      protocol: TCP
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns-pdns-cluster
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-cluster
+      app.kubernetes.io/instance: external-dns
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-dns-pdns-cluster
+        app.kubernetes.io/instance: external-dns
+    spec:
+      automountServiceAccountToken: true
+      serviceAccountName: external-dns-pdns-cluster
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EXTERNAL_DNS_PDNS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: PDNS_API_KEY
+                  name: powerdns-api-key
+          args:
+            - --log-level=info
+            - --log-format=text
+            - --interval=5m
+            - --source=crd
+            - --source=gateway-httproute
+            - --source=service
+            - --source=traefik-proxy
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=default
+            - --txt-prefix=k8s.
+            - --domain-filter=alexlebens.dev
+            - --provider=pdns
+            - "--pdns-server=http://powerdns.blocky:8081"
+            - "--ignore-ingress-tls-spec"
+            - "--txt-wildcard-replacement=wildcard"
+          ports:
+            - name: http
+              protocol: TCP
+              containerPort: 7979
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 70Mi
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns-pdns-ps08rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-ps08rp
+      app.kubernetes.io/instance: external-dns
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-dns-pdns-ps08rp
+        app.kubernetes.io/instance: external-dns
+    spec:
+      automountServiceAccountToken: true
+      serviceAccountName: external-dns-pdns-ps08rp
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EXTERNAL_DNS_PDNS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: PDNS_API_KEY
+                  name: powerdns-api-key
+          args:
+            - --log-level=info
+            - --log-format=text
+            - --interval=5m
+            - --source=crd
+            - --source=gateway-httproute
+            - --source=service
+            - --source=traefik-proxy
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=default
+            - --txt-prefix=k8s.
+            - --domain-filter=alexlebens.dev
+            - --provider=pdns
+            - "--pdns-server=http://10.232.1.51:8081"
+            - "--ignore-ingress-tls-spec"
+            - "--txt-wildcard-replacement=wildcard"
+          ports:
+            - name: http
+              protocol: TCP
+              containerPort: 7979
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 70Mi
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns-pdns-ps09rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-ps09rp
+      app.kubernetes.io/instance: external-dns
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-dns-pdns-ps09rp
+        app.kubernetes.io/instance: external-dns
+    spec:
+      automountServiceAccountToken: true
+      serviceAccountName: external-dns-pdns-ps09rp
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EXTERNAL_DNS_PDNS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: PDNS_API_KEY
+                  name: powerdns-api-key
+          args:
+            - --log-level=info
+            - --log-format=text
+            - --interval=5m
+            - --source=crd
+            - --source=gateway-httproute
+            - --source=service
+            - --source=traefik-proxy
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=default
+            - --txt-prefix=k8s.
+            - --domain-filter=alexlebens.dev
+            - --provider=pdns
+            - "--pdns-server=http://10.232.1.52:8081"
+            - "--ignore-ingress-tls-spec"
+            - "--txt-wildcard-replacement=wildcard"
+          ports:
+            - name: http
+              protocol: TCP
+              containerPort: 7979
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 70Mi
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns-unifi
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-unifi
+      app.kubernetes.io/instance: external-dns
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-dns-unifi
+        app.kubernetes.io/instance: external-dns
+    spec:
+      automountServiceAccountToken: true
+      serviceAccountName: external-dns-unifi
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
+          imagePullPolicy: IfNotPresent
+          args:
+            - --log-level=info
+            - --log-format=text
+            - --interval=5m
+            - --source=crd
+            - --source=gateway-httproute
+            - --source=service
+            - --source=traefik-proxy
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=default
+            - --txt-prefix=k8s.
+            - --domain-filter=alexlebens.dev
+            - --provider=webhook
+            - "--ignore-ingress-tls-spec"
+            - "--regex-domain-exclusion=^\\*\\."
+            - "--webhook-provider-read-timeout=30s"
+            - "--webhook-provider-write-timeout=30s"
+          ports:
+            - name: http
+              protocol: TCP
+              containerPort: 7979
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 130Mi
+        - name: webhook
+          image: ghcr.io/kashalls/external-dns-unifi-webhook:v0.9.0@sha256:22f4106f44a0b9ac3c97cf29bbfef93026c1164492152dc797a1d6dc86ddfbb5
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: UNIFI_HOST
+              value: https://192.168.1.1
+            - name: UNIFI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: api-key
+                  name: external-dns-unifi-secret
+            - name: LOG_LEVEL
+              value: info
+          ports:
+            - name: http-webhook
+              protocol: TCP
+              containerPort: 8080
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http-webhook
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /readyz
+              port: http-webhook
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: server-host-records
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: server-host-records
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # Unifi Gateway
+    - dnsName: nw01un.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 192.168.1.1
+
+    # Synology Web
+    - dnsName: ps02sn.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.61
+
+    # Synology Storage
+    - dnsName: ps02sn-bond.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.64
+
+    # Raspberry Pi DNS Node
+    - dnsName: ps08rp.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.51
+
+    # Raspberry Pi DNS Node
+    - dnsName: ps09rp.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.52
+
+    # HD Homerun
+    - dnsName: dv01hr.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.72
+
+    # Pi KVM
+    - dnsName: dv02kv.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.71
+
+    # Desktop
+    - dnsName: pd05wd.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.230.0.130
+
+    # Laptop
+    - dnsName: pl02mc.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.230.0.105
+
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: server-host-common-names
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: server-host-common-names
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # Unifi Gateway
+    - dnsName: unifi.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - nw01un.alexlebens.dev
+
+    # Synology Web
+    - dnsName: synology.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - ps02sn.alexlebens.dev
+
+    # Synology Storage
+    - dnsName: synology-bond.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - ps02sn-bond.alexlebens.dev
+
+    # Garage S3 (Synology A)
+    - dnsName: a.s3.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.61
+
+    # Garage S3 Wildcard (Synology A)
+    - dnsName: "*.a.s3.alexlebens.dev"
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.61
+
+    # Garage S3 (Raspberry Pi C)
+    - dnsName: c.s3.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.234.0.31
+
+    # Garage S3 Wildcard (Raspberry Pi C)
+    - dnsName: "*.c.s3.alexlebens.dev"
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.234.0.31
+
+    # HD Homerun
+    - dnsName: hdhr.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - dv01hr.alexlebens.dev
+
+    # PiKVM
+    - dnsName: pikvm.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - dv02kv.alexlebens.dev
+
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: dns-common-names
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: dns-common-names
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # DNS Server 1
+    - dnsName: dns1.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - blocky.alexlebens.dev
+
+    # DNS Server 2
+    - dnsName: dns2.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - ps08rp.alexlebens.dev
+
+    # DNS Server 3
+    - dnsName: dns3.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - ps09rp.alexlebens.dev
+
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: iot-device-records
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: iot-device-records
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # Airgradient
+    - dnsName: it01ag.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.83
+
+    # Phillips Hue
+    - dnsName: it02ph.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.85
+
+    # TubesZB ZigBee
+    - dnsName: it03tb.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.81
+
+    # TubesZB Z-Wave
+    - dnsName: it04tb.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.82
+
+    # Shelly Plug Server
+    - dnsName: it05sp.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.230.0.100
+
+    # Tapo C200
+    - dnsName: it06cm.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.230.0.16
+
+    # Shelly Plug Desktop
+    - dnsName: it07sp.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.230.0.101
+
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: iot-device-common-names
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: iot-device-common-names
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # Airgradient
+    - dnsName: airgradient.alexlebens.dev
+      recordTTL: 180
+      recordType: CNAME
+      targets:
+        - it01ag.alexlebens.dev
+
+
+---
+# Source: external-dns/templates/dns-endpoint.yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: cluster-service-records
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: cluster-service-records
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  endpoints:
+    # Kubernetes Cluster Nodes
+    - dnsName: cl01tl.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.12
+        - 10.232.1.13
+        - 10.232.1.15
+
+    # Kubernetes API Server
+    - dnsName: cl01tl-api.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.12
+        - 10.232.1.13
+        - 10.232.1.15
+
+    # Kubernetes Endpoints
+    - dnsName: cl01tl-endpoint.alexlebens.dev
+      recordTTL: 180
+      recordType: A
+      targets:
+        - 10.232.1.15
+        - 10.232.1.21
+        - 10.232.1.22
+
+---
+# Source: external-dns/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: external-dns-unifi-secret
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: external-dns-unifi-secret
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: api-key
+      remoteRef:
+        key: /unifi/users/cl01tl
+        property: api-key
+
+
+---
+# Source: external-dns/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: powerdns-api-key
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/name: powerdns-api-key
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: PDNS_API_KEY
+      remoteRef:
+        key: /cl01tl/powerdns/key
+        property: api-key
+
+---
+# Source: external-dns/templates/grafana-dashboard.yaml
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: external-dns
+  namespace: grafana-operator
+  labels:
+    app.kubernetes.io/name: external-dns
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  instanceSelector:
+    matchLabels:
+      app: grafana-main
+  folderUID: grafana-folder-networking
+  resyncPeriod: 6h
+  json: |-
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "datasource",
+              "uid": "grafana"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "editable": false,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 2,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns endpoints",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of Endpoints in the registry",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 18,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 5,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 1
+          },
+          "id": 28,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "external_dns_registry_endpoints_total{service=~\"$service\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Number of Endpoints in the registry",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of Endpoints in all sources",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 18,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 5,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 1
+          },
+          "id": 30,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "external_dns_source_endpoints_total{service=~\"$service\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of Endpoints in all sources",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 9
+          },
+          "id": 26,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns sync",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Timestamp of last attempted sync with the DNS provider",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 300
+                  },
+                  {
+                    "color": "red",
+                    "value": 900
+                  }
+                ]
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 10
+          },
+          "id": 36,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "time() - external_dns_controller_last_sync_timestamp_seconds{service=~\"$service\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Time Since Last attempted sync with the DNS provider",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Timestamp of last successful sync with the DNS provider",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 300
+                  },
+                  {
+                    "color": "red",
+                    "value": 900
+                  }
+                ]
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 10
+          },
+          "id": 24,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "time() - external_dns_controller_last_sync_timestamp_seconds{service=~\"$service\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Time Since Last successful sync with the DNS provider",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "External-dns controller no_op runs total",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "purple",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 0,
+            "y": 18
+          },
+          "id": 37,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "external_dns_controller_no_op_runs_total{service=~\"$service\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns controller no_op runs total",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 25
+          },
+          "id": 29,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns records",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of A records in registry",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 0,
+            "y": 26
+          },
+          "id": 32,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "external_dns_registry_records{service=~\"$service\",record_type=\"a\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of A records in registry",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of AAAA records in registry",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 5,
+            "y": 26
+          },
+          "id": 33,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(external_dns_registry_records{service=~\"$service\",record_type=\"aaaa\"}) or vector(0)",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of AAAA records in registry",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of A records in source",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 10,
+            "y": 26
+          },
+          "id": 34,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "external_dns_source_records{service=~\"$service\",record_type=\"a\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of A records in source",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of AAAA records in source",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 0,
+            "y": 33
+          },
+          "id": 35,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(external_dns_source_records{service=~\"$service\",record_type=\"aaaa\"}) or vector(0)",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of AAAA records in source",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of DNS A-records that exists both in source and registry",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 5,
+            "y": 33
+          },
+          "id": 6,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "external_dns_controller_verified_records{service=~\"$service\",record_type=\"a\"}",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of DNS A-records that exists both in source and registry",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of DNS AAAA-records that exists both in source and registry",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-blue",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 10,
+            "y": 33
+          },
+          "id": 31,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "exemplar": true,
+              "expr": "sum(external_dns_controller_verified_records{service=~\"$service\",record_type=\"aaaa\"}) or vector(0)",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Number of DNS AAAA-records that exists both in source and registry",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 40
+          },
+          "id": 8,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns errors",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of Registry errors",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-red",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 0,
+            "y": 41
+          },
+          "id": 10,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(external_dns_registry_errors_total{service=~\"$service\"}) or vector(0)",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Total external-dns registry errors",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Number of Source errors",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "light-red",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 5,
+            "x": 5,
+            "y": 41
+          },
+          "id": 12,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": ["lastNotNull"],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(external_dns_source_errors_total{service=~\"$service\"}) or vector(0)",
+              "interval": "",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Total external-dns source errors",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 48
+          },
+          "id": 16,
+          "panels": [],
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "refId": "A"
+            }
+          ],
+          "title": "External-dns pods",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 100,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "stepBefore",
+                "lineStyle": {
+                  "fill": "solid"
+                },
+                "lineWidth": 0,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "normal"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "quota - requests"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "#F2495C",
+                      "mode": "fixed"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [10, 10],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "quota - limits"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "#FF9830",
+                      "mode": "fixed"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [10, 10],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 49
+          },
+          "id": 18,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate{namespace=\"external-dns\",pod=~\"$service.*\"}) by (pod)",
+              "legendFormat": "{{pod}}",
+              "refId": "A",
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"cpu\"})",
+              "legendFormat": "requests",
+              "refId": "B",
+              "range": true
+            }
+          ],
+          "title": "CPU Usage",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 100,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "stepBefore",
+                "lineWidth": 0,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "normal"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "bytes"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "quota - requests"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "#F2495C",
+                      "mode": "fixed"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [10, 10],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "quota - limits"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "#FF9830",
+                      "mode": "fixed"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [10, 10],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 49
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(container_memory_working_set_bytes{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\",image!=\"\"}) by (pod)",
+              "legendFormat": "{{pod}}",
+              "refId": "A",
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"memory\"})",
+              "legendFormat": "requests",
+              "refId": "B",
+              "range": true
+            }
+          ],
+          "title": "Memory Usage (w/o cache)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "footer": {
+                  "reducers": []
+                },
+                "inspect": false
+              },
+              "decimals": 2,
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Time"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Time"
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #A"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "CPU Usage"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #B"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "CPU Requests"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #C"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "CPU Requests %"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percentunit"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #D"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "CPU Limits"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #E"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "CPU Limits %"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percentunit"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "pod"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Pod"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "targetBlank": false,
+                        "title": "Drill down",
+                        "url": "./d/6581e46e4e5c7ba40a07646395ef7b23/k8s-resources-pod?var-datasource=$datasource&var-cluster=$cluster&var-namespace=$namespace&var-pod=$__cell"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 57
+          },
+          "id": 20,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate{namespace=\"external-dns\",pod=~\"$service.*\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "A",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"cpu\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "B",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate{namespace=\"external-dns\",pod=~\"$service.*\"}) by (pod) / sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"cpu\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "C",
+              "step": 10
+            }
+          ],
+          "title": "CPU Quota",
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {
+                "reducers": []
+              }
+            }
+          ],
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "footer": {
+                  "reducers": []
+                },
+                "inspect": false
+              },
+              "decimals": 2,
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Time"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Time"
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #A"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Usage"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #B"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Requests"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #C"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Requests %"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percentunit"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #D"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Limits"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #E"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Limits %"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percentunit"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #F"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Usage (RSS)"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #G"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Usage (Cache)"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Value #H"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Memory Usage (Swap)"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "pod"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Pod"
+                  },
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "targetBlank": false,
+                        "title": "Drill down",
+                        "url": "./d/6581e46e4e5c7ba40a07646395ef7b23/k8s-resources-pod?var-datasource=$datasource&var-cluster=$cluster&var-namespace=$namespace&var-pod=$__cell"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.align"
+                  }
+                ]
+              }
+            ]
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 64
+          },
+          "id": 22,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "pluginVersion": "12.4.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(container_memory_working_set_bytes{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\", image!=\"\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "A",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"memory\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "B",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(container_memory_working_set_bytes{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\", image!=\"\"}) by (pod) / sum(kube_pod_container_resource_requests{namespace=\"external-dns\",pod=~\"$service.*\",resource=\"memory\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "C",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(container_memory_rss{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "F",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(container_memory_cache{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "G",
+              "step": 10
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "exemplar": true,
+              "expr": "sum(container_memory_swap{namespace=\"external-dns\",pod=~\"$service.*\",container!=\"\"}) by (pod)",
+              "format": "table",
+              "instant": true,
+              "interval": "",
+              "intervalFactor": 2,
+              "legendFormat": "",
+              "refId": "H",
+              "step": 10
+            }
+          ],
+          "title": "Memory Quota",
+          "transformations": [
+            {
+              "id": "merge",
+              "options": {
+                "reducers": []
+              }
+            }
+          ],
+          "type": "table"
+        }
+      ],
+      "schemaVersion": 42,
+      "tags": ["networking", "dns"],
+      "templating": {
+        "list": [
+          {
+            "current": {
+              "selected": true,
+              "text": "Prometheus",
+              "value": "kube-prometheus-stack"
+            },
+            "hide": 2,
+            "includeAll": false,
+            "label": "Prometheus",
+            "multi": false,
+            "name": "DS_PROMETHEUS",
+            "options": [],
+            "query": "prometheus",
+            "refresh": 1,
+            "regex": "",
+            "type": "datasource"
+          },
+          {
+            "current": {
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(external_dns_build_info, service)",
+            "includeAll": true,
+            "label": "Service",
+            "multi": true,
+            "name": "service",
+            "options": [],
+            "query": {
+              "query": "label_values(external_dns_build_info, service)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 1,
+            "regex": "",
+            "sort": 1,
+            "type": "query"
+          }
+        ]
+      },
+      "time": {
+        "from": "now-90d",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "External DNS",
+      "uid": "671afb6db9e8192d6051ec4e5cc00149",
+      "id": null
+    }
+
+
+---
+# Source: external-dns/charts/external-dns-pdns-cluster/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: external-dns-pdns-cluster
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cluster-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: app.kubernetes.io/instance
+  namespaceSelector:
+    matchNames:
+      - external-dns
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-cluster
+      app.kubernetes.io/instance: external-dns
+  endpoints:
+    - port: http
+      path: /metrics
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps08rp/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: external-dns-pdns-ps08rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps08rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps08rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: app.kubernetes.io/instance
+  namespaceSelector:
+    matchNames:
+      - external-dns
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-ps08rp
+      app.kubernetes.io/instance: external-dns
+  endpoints:
+    - port: http
+      path: /metrics
+
+---
+# Source: external-dns/charts/external-dns-pdns-ps09rp/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: external-dns-pdns-ps09rp
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-ps09rp-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-ps09rp
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: app.kubernetes.io/instance
+  namespaceSelector:
+    matchNames:
+      - external-dns
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-ps09rp
+      app.kubernetes.io/instance: external-dns
+  endpoints:
+    - port: http
+      path: /metrics
+
+---
+# Source: external-dns/charts/external-dns-unifi/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: external-dns-unifi
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-unifi-1.24.0
+    app.kubernetes.io/name: external-dns-unifi
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: app.kubernetes.io/instance
+  namespaceSelector:
+    matchNames:
+      - external-dns
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-unifi
+      app.kubernetes.io/instance: external-dns
+  endpoints:
+    - port: http
+      path: /metrics
+    - port: http-webhook
+      path: /metrics
+
+---
+# Source: external-dns/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: external-dns
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: external-dns
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+    homelab.alexlebens.dev/auto-promote: "false"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: external-dns
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "external-dns"
+            - name: namespace
+              value: "external-dns"
+            - name: argocdApp
+              value: "external-dns"
+
+---
+# Source: external-dns/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: external-dns
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: external-dns
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/part-of: external-dns
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/external-dns

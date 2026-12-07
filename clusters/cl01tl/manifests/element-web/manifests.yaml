@@ -1,0 +1,608 @@
+---
+# Source: element-web/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: element-web-cloudflared
+  labels:
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: element-web
+
+
+
+
+
+---
+# Source: element-web/charts/element-web/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: element-web
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: element-web/charts/element-web/templates/configuration-nginx.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: element-web-nginx
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+data:
+  default.conf: |
+    server {
+        listen       8080;
+        listen  [::]:8080;
+        server_name  localhost;
+
+        root   /usr/share/nginx/html;
+        index  index.html;
+
+        add_header X-Frame-Options SAMEORIGIN;
+        add_header X-Content-Type-Options nosniff;
+        add_header X-XSS-Protection "1; mode=block";
+        add_header Content-Security-Policy "frame-ancestors 'self'";
+
+        # Set no-cache for the index.html only so that browsers always check for a new copy of Element Web.
+        location = /index.html {
+            add_header Cache-Control "no-cache";
+        }
+
+        # redirect server error pages to the static page /50x.html
+        #
+        error_page   500 502 503 504  /50x.html;
+    }
+
+---
+# Source: element-web/charts/element-web/templates/configuration.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: element-web
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+data:
+  config.json: |
+    {"brand":"Alex Lebens","branding":{"auth_header_logo_url":"https://web-assets.alexlebens.dev/logo/logo-red.webp","welcome_background_url":"https://web-assets.alexlebens.dev/background/background.jpg"},"default_country_code":"US","default_server_config":{"m.homeserver":{"base_url":"https://matrix.alexlebens.dev","server_name":"alexlebens.dev"},"m.identity_server":{"base_url":"https://alexlebens.dev"}},"default_theme":"dark","disable_3pid_login":true,"sso_redirect_options":{"immediate":true}}
+
+---
+# Source: element-web/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: element-web-cloudflared
+  labels:
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/service: element-web-cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: element-web
+spec:
+  type: ClusterIP
+  ports:
+    - port: 20241
+      targetPort: 20241
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/name: cloudflared
+
+
+
+---
+# Source: element-web/charts/element-web/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: element-web
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+
+---
+# Source: element-web/charts/cloudflared/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: element-web-cloudflared
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: element-web
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: element-web
+      app.kubernetes.io/name: cloudflared
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: element-web
+        app.kubernetes.io/name: cloudflared
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: element-web-cloudflared
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cloudflared
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - tunnel
+          - --protocol
+          - auto
+          - --no-autoupdate
+          - --metrics
+          - 0.0.0.0:20241
+          - run
+          - --token
+          - $(CF_MANAGED_TUNNEL_TOKEN)
+          env:
+          - name: CF_MANAGED_TUNNEL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: cf-tunnel-token
+                name: element-web-cloudflared-secret
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: element-web/charts/element-web/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: element-web
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: element-web
+      app.kubernetes.io/instance: element-web
+  template:
+    metadata:
+      annotations:
+        checksum/config: 45bd6c090b23dc258590723a70f23f5059079b7a4a4091f50c850715ad989ab3
+        checksum/config-nginx: d4e796b1fb80ac80203e6d3dccd0e520e86a96ff5de1764dc7abc32525a726ea
+      labels:
+        app.kubernetes.io/name: element-web
+        app.kubernetes.io/instance: element-web
+    spec:
+      serviceAccountName: element-web
+      securityContext:
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 101
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: element-web
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+            seccompProfile:
+              type: RuntimeDefault
+          image: "ghcr.io/element-hq/element-web:v1.12.36@sha256:8812792403c7b9f94c0cd433bd2eb8dd9f1eb8a7908261aece71c1d5e2540561"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ELEMENT_WEB_PORT
+              value: '8080'
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          volumeMounts:
+            - mountPath: /app/config.json
+              name: config
+              subPath: config.json
+            - mountPath: /etc/nginx/conf.d/config.json
+              name: config-nginx
+              subPath: config.json
+      volumes:
+        - name: config
+          configMap:
+            name: element-web
+        - name: config-nginx
+          configMap:
+            name: element-web-nginx
+
+---
+# Source: element-web/charts/cloudflared/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: element-web-cloudflared-secret
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: element-web-cloudflared-secret
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: element-web
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: cf-tunnel-token
+      remoteRef:
+        key: /cloudflare/tunnels/element-web
+        property: token
+
+---
+# Source: element-web/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: element-web
+  namespace: element-web
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: "Chat"
+    gethomepage.dev/description: "Matrix"
+    gethomepage.dev/group: "Applications"
+    gethomepage.dev/icon: "sh-element.webp"
+    gethomepage.dev/siteMonitor: "http://element-web.element-web:80"
+    gethomepage.dev/statusStyle: "dot"
+    gethomepage.dev/weight: "100"
+    gethomepage.dev/pod-selector: ""
+  labels:
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - chat.alexlebens.dev
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: element-web
+          port: 80
+          weight: 1
+
+---
+# Source: element-web/charts/cloudflared/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: cloudflared
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: element-web
+spec:
+  prober:
+    url: blackbox-cloudflare.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://chat.alexlebens.dev
+
+---
+# Source: element-web/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-element-web-http-2xx
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-element-web-http-2xx
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://element-web.element-web:80
+
+---
+# Source: element-web/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-element-web-http-2xx
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-element-web-http-2xx
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://chat.alexlebens.dev
+
+---
+# Source: element-web/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-element-web-http-2xx
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-element-web-http-2xx
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://chat.alexlebens.dev
+
+---
+# Source: element-web/charts/cloudflared/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: element-web
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: element-web
+spec:
+  groups:
+    - name: cloudflared.rules
+      rules:
+        - alert: CloudflaredDown
+          annotations:
+            description: Cloudflared tunnel has lost connection to the edge.
+            summary: Cloudflared tunnel {{ "{{" }} $labels.tunnel_id }} is down
+          expr: cloudflared_tunnel_active == 0
+          for: 1m
+          labels:
+            severity: critical
+
+---
+# Source: element-web/charts/cloudflared/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: element-web-cloudflared
+  labels:
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: element-web
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - element-web
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: element-web
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - interval: 30s
+      path: /metrics
+      port: metrics
+      scrapeTimeout: 10s
+
+
+
+
+
+
+
+
+
+---
+# Source: element-web/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: element-web
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: element-web
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "element-web"
+            - name: namespace
+              value: "element-web"
+            - name: argocdApp
+              value: "element-web"
+
+---
+# Source: element-web/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: element-web
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/part-of: element-web
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/element-web
+---
+# Source: element-web/charts/element-web/templates/tests/test-connection.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "element-web-test-connection"
+  labels:
+    helm.sh/chart: element-web-1.4.48
+    app.kubernetes.io/name: element-web
+    app.kubernetes.io/instance: element-web
+    app.kubernetes.io/version: "1.12.35"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test-success
+spec:
+  containers:
+    - name: wget
+      image: busybox
+      command: ['wget']
+      args: ['element-web:80']
+  restartPolicy: Never
+

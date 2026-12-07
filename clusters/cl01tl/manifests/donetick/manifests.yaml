@@ -1,0 +1,2306 @@
+---
+# Source: donetick/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: donetick-cloudflared
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: donetick
+
+
+
+
+
+---
+# Source: donetick/charts/donetick/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: donetick
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: donetick
+    helm.sh/chart: donetick-5.3.0
+  namespace: donetick
+
+
+
+
+
+---
+# Source: donetick/charts/s3-bucket/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: donetick-assets-backup-scripts
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-backup-scripts
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  backup.sh: |-
+    #!/usr/bin/env bash
+    set -eo pipefail
+    
+    send_ntfy() {
+      title="$1"
+      priority="$2"
+      message="$3"
+    
+      if [ "${NTFY_ENABLED}" != "true" ] || [ -z "${NTFY_URL:-}" ]; then
+        return 0
+      fi
+    
+      if [ -n "${NTFY_TOKEN-}" ]; then
+        wget -qO- --header "Authorization: Bearer ${NTFY_TOKEN}" --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      else
+        wget -qO- --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      fi
+    }
+    
+    # --- ${MODE} Phase ---
+    INCLUDE_FROM_FLAG=""
+    if [ "${BACKUP_LATEST_ONLY:-false}" = "true" ]; then
+      rclone lsf "src:${SRC_BUCKET}" \
+        --s3-no-check-bucket \
+        --recursive \
+        --files-only \
+        --include "**/base/*/backup.info" \
+        > /tmp/rclone-base-backups.txt
+    
+      sort /tmp/rclone-base-backups.txt | awk -F'/base/' 'NF==2 {
+        split($2, parts, "/");
+        latest[$1] = parts[1];
+      } END {
+        for (p in latest) {
+          print p "/base/" latest[p] "/**";
+        }
+      }' > /tmp/rclone-latest-includes.txt
+    
+      INCLUDE_FROM_FLAG="--include-from=/tmp/rclone-latest-includes.txt"
+    fi
+    
+    set +e
+    # shellcheck disable=SC2086
+    rclone ${MODE} \
+      "src:${SRC_BUCKET}" \
+      "dest:${DEST_BUCKET}" \
+      --s3-no-check-bucket \
+      ${RCLONE_EXCLUDE_FLAGS} \
+      ${BACKUP_MAX_AGE:+--max-age "${BACKUP_MAX_AGE}"} \
+      ${INCLUDE_FROM_FLAG} \
+      --verbose 2>&1 | tee /tmp/rclone-sync.log
+    sync_res=$?
+    set -e
+    
+    if [ "${NTFY_ENABLED}" = "true" ]; then
+      STATS=$(grep "Transferred:" /tmp/rclone-sync.log | tail -n 2 || true)
+      DATA_TRANS=$(echo "${STATS}" | head -n 1 | sed 's/.*Transferred:[ \t]*//')
+      if [ -z "${DATA_TRANS}" ]; then DATA_TRANS="Unknown"; fi
+    
+      if [ ${sync_res} -eq 0 ]; then
+        send_ntfy "✅ ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} transferred: ${DATA_TRANS}"
+      else
+        send_ntfy "🚨 ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, transferred: ${DATA_TRANS}"
+        exit ${sync_res}
+      fi
+    else
+      if [ ${sync_res} -ne 0 ]; then exit ${sync_res}; fi
+    fi
+    
+    if [ "${PRUNE_ENABLED}" = "true" ]; then
+      # --- Prune Phase ---
+      set +e
+      rclone delete \
+        "dest:${DEST_BUCKET}" \
+        --min-age "${PRUNE_AGE}" \
+        --verbose 2>&1 | tee /tmp/rclone-prune.log
+      prune_res=$?
+      set -e
+    
+      if [ "${NTFY_ENABLED}" = "true" ]; then
+        STATS=$(grep "Deleted:" /tmp/rclone-prune.log | tail -n 1 || true)
+        # shellcheck disable=SC2001
+        FILES_PRUNED=$(echo "${STATS}" | sed 's/.*Deleted:[ \t]*//')
+        if [ -z "${FILES_PRUNED}" ]; then
+          DELETED_COUNT=$(grep -c ": Deleted$" /tmp/rclone-prune.log || true)
+          FILES_PRUNED="${DELETED_COUNT} files"
+        fi
+    
+        if [ ${prune_res} -eq 0 ]; then
+          send_ntfy "✅ Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} pruned: ${FILES_PRUNED}"
+        else
+          send_ntfy "🚨 Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, pruned: ${FILES_PRUNED}"
+        fi
+      fi
+    
+      exit ${prune_res}
+    fi
+    
+
+---
+# Source: donetick/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: donetick-cloudflared
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/service: donetick-cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: donetick
+spec:
+  type: ClusterIP
+  ports:
+    - port: 20241
+      targetPort: 20241
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/name: cloudflared
+
+
+
+---
+# Source: donetick/charts/donetick/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: donetick
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: donetick
+    app.kubernetes.io/service: donetick
+    helm.sh/chart: donetick-5.3.0
+  namespace: donetick
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 2021
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/name: donetick
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: donetick/charts/cloudflared/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: donetick-cloudflared
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: donetick
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: donetick
+      app.kubernetes.io/name: cloudflared
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: donetick
+        app.kubernetes.io/name: cloudflared
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: donetick-cloudflared
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cloudflared
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - tunnel
+          - --protocol
+          - auto
+          - --no-autoupdate
+          - --metrics
+          - 0.0.0.0:20241
+          - run
+          - --token
+          - $(CF_MANAGED_TUNNEL_TOKEN)
+          env:
+          - name: CF_MANAGED_TUNNEL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: cf-tunnel-token
+                name: donetick-cloudflared-secret
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: donetick/charts/donetick/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: donetick
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: donetick
+    helm.sh/chart: donetick-5.3.0
+  namespace: donetick
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: donetick
+      app.kubernetes.io/name: donetick
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: donetick
+        app.kubernetes.io/name: donetick
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: donetick
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: DT_ENV
+            value: selfhosted
+          - name: DT_SERVER_PORT
+            value: "2021"
+          - name: DT_SERVER_PUBLIC_HOST
+            value: https://donetick.alexlebens.dev
+          - name: DT_SERVER_CORS_ALLOW_ORIGINS
+            value: http://localhost:5173,https://localhost,http://localhost,capacitor://localhost,https://donetick.alexlebens.dev
+          - name: DT_SERVER_SERVE_FRONTEND
+            value: "true"
+          - name: DT_JWT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: jwt-secret
+                name: donetick-key
+          - name: DT_DATABASE_TYPE
+            value: postgres
+          - name: DT_DATABASE_MIGRATION
+            value: "true"
+          - name: DT_DATABASE_HOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: donetick-postgres-cluster-app
+          - name: DT_DATABASE_PORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: donetick-postgres-cluster-app
+          - name: DT_DATABASE_USER
+            valueFrom:
+              secretKeyRef:
+                key: user
+                name: donetick-postgres-cluster-app
+          - name: DT_DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: donetick-postgres-cluster-app
+          - name: DT_DATABASE_NAME
+            valueFrom:
+              secretKeyRef:
+                key: dbname
+                name: donetick-postgres-cluster-app
+          - name: DT_STORAGE_STORAGE_TYPE
+            value: s3
+          - name: DT_STORAGE_BUCKET_NAME
+            value: donetick-assets
+          - name: DT_STORAGE_ENDPOINT
+            valueFrom:
+              secretKeyRef:
+                key: endpoint
+                name: donetick-assets-secret
+          - name: DT_STORAGE_PATH_STYLE
+            valueFrom:
+              secretKeyRef:
+                key: path-style
+                name: donetick-assets-secret
+          - name: DT_STORAGE_REGION
+            valueFrom:
+              secretKeyRef:
+                key: region
+                name: donetick-assets-secret
+          - name: DT_STORAGE_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                key: access-key-id
+                name: donetick-assets-secret
+          - name: DT_STORAGE_SECRET_KEY
+            valueFrom:
+              secretKeyRef:
+                key: secret-access-key
+                name: donetick-assets-secret
+          - name: DT_EMAIL_PROVIDER
+            value: smtp
+          - name: DT_EMAIL_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: DT_EMAIL_PORT
+            value: "587"
+          - name: DT_EMAIL_EMAIL
+            value: donetick@alexlebens.dev
+          - name: DT_EMAIL_USER
+            value: donetick@alexlebens.dev
+          - name: DT_DISABLE_PASSWORD_AUTH
+            value: "true"
+          - name: DT_OAUTH2_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: clientId
+                name: donetick-oidc-secret
+          - name: DT_OAUTH2_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: clientSecret
+                name: donetick-oidc-secret
+          - name: DT_OAUTH2_NAME
+            value: AlexAuth
+          - name: DT_OAUTH2_AUTH_URL
+            value: https://auth.alexlebens.dev/authorize
+          - name: DT_OAUTH2_TOKEN_URL
+            value: https://auth.alexlebens.dev/api/oidc/token
+          - name: DT_OAUTH2_USER_INFO_URL
+            value: https://auth.alexlebens.dev/api/oidc/userinfo
+          - name: DT_OAUTH2_REDIRECT_URL
+            value: https://donetick.alexlebens.dev/auth/oauth2
+          - name: DT_OAUTH2_SCOPES
+            value: openid,profile,email,groups
+          - name: DT_OAUTH2_ADMIN_GROUPS
+            value: admin
+          - name: DT_OAUTH2_MANAGER_GROUPS
+            value: admin
+          image: donetick/donetick:v0.1.91@sha256:2a9bc9ef5e874d74351b8711d2950bb4cd7df83ab24cf6cbab5f97b1450a5673
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 2021
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 2021
+          resources:
+            requests:
+              cpu: 5m
+              memory: 40Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: donetick/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: donetick-assets-backup-a
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "5 3 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: donetick-assets-backup-a
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: donetick-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "donetick-assets"
+                - name: DEST_BUCKET
+                  value: "donetick-assets"
+                - name: BACKUP_NAME
+                  value: "a"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-a
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-a
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-a
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-a
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-a
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: donetick/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: donetick-assets-backup-c
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "30 2 * * 2"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: donetick-assets-backup-c
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: donetick-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "donetick-assets"
+                - name: DEST_BUCKET
+                  value: "donetick-assets"
+                - name: BACKUP_NAME
+                  value: "c"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-c
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-c
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-c
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-c
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-c
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: donetick/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: donetick-assets-backup-d
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 2 * * 2"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: donetick-assets-backup-d
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: donetick-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "donetick-assets"
+                - name: DEST_BUCKET
+                  value: "donetick-assets-05a5ba180718cd4b"
+                - name: BACKUP_NAME
+                  value: "d"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-d
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-d
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-d
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-d
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-d
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: donetick-assets-secret-backup-ntfy
+                      key: ntfy-token
+
+---
+# Source: donetick/charts/postgres-cluster/templates/cluster.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: donetick-postgres-cluster
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instances: 3
+  inheritedMetadata:
+    annotations:
+      match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql-standard-trixie
+    major: 19
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 26
+  storage:
+    size: 10Gi
+    storageClass: local-path
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  resources:
+    requests:
+      cpu: 25m
+      memory: 140Mi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  logLevel: info
+  enableSuperuserAccess: false
+  enablePDB: true
+  seccompProfile:
+    type: RuntimeDefault
+  postgresql:
+    parameters:
+      archive_timeout: 30min
+      checkpoint_timeout: 15min
+      hot_standby_feedback: "on"
+      max_slot_wal_keep_size: 2000MB
+      shared_buffers: 128MB
+      wal_compression: zstd
+  monitoring:
+    disableDefaultQueries: false
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: donetick-postgres-backup
+        serverName: donetick-postgres-pg19-backup-1
+  bootstrap:
+    recovery:
+      database: app
+      source: donetick-postgres-pg19-backup-1
+  externalClusters:
+    - name: donetick-postgres-pg19-backup-1
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        enabled: true
+        isWALArchiver: false
+        parameters:
+          barmanObjectName: donetick-postgres-recovery
+          serverName: donetick-postgres-pg19-backup-1
+---
+# Source: donetick/charts/cloudflared/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-cloudflared-secret
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-cloudflared-secret
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: donetick
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: cf-tunnel-token
+      remoteRef:
+        key: /cloudflare/tunnels/donetick
+        property: token
+
+---
+# Source: donetick/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-oidc-secret
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/donetick
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/donetick
+        property: clientSecret
+
+---
+# Source: donetick/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-postgres-backup-secret
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-backup-secret
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: donetick/charts/postgres-cluster/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-postgres-recovery-secret
+  namespace: donetick
+  labels:
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: donetick-postgres-recovery-secret
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ACCESS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef:
+        key: /s3/a/keys/postgres-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: donetick/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-assets-secret
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-secret
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        AWS_ACCESS_KEY_ID: "{{ .accessKeyId }}"
+        AWS_SECRET_ACCESS_KEY: "{{ .secretAccessKey }}"
+        AWS_REGION: "{{ .region }}"
+        ENDPOINT: "{{ .endpoint }}"
+        PATH_STYLE: "{{ .pathStyle }}"
+        access-key-id: "{{ .accessKeyId }}"
+        secret-access-key: "{{ .secretAccessKey }}"
+        region: "{{ .region }}"
+        endpoint: "{{ .endpoint }}"
+        path-style: "{{ .pathStyle }}"
+  data:
+    - secretKey: accessKeyId
+      remoteRef:
+        key: /s3/b/keys/donetick-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: secretAccessKey
+      remoteRef:
+        key: /s3/b/keys/donetick-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: region
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: endpoint
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: pathStyle
+      remoteRef:
+        key: /s3/b/config
+        property: PATH_STYLE
+
+---
+# Source: donetick/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-assets-secret-backup-a
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-secret-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/donetick-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/donetick-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/a/config
+        property: PATH_STYLE
+
+---
+# Source: donetick/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-assets-secret-backup-c
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-secret-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/donetick-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/donetick-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/c/config
+        property: PATH_STYLE
+
+---
+# Source: donetick/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-assets-secret-backup-d
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-secret-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/donetick-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/donetick-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/d/config
+        property: PATH_STYLE
+
+---
+# Source: donetick/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-assets-secret-backup-ntfy
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-assets-secret-backup-ntfy
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        ntfy-url: "{{ .url }}/{{ .topic }}"
+        ntfy-token: "{{ .token }}"
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /cl01tl/ntfy/config
+        property: internal-endpoint
+    - secretKey: topic
+      remoteRef:
+        key: /cl01tl/ntfy/topics
+        property: rclone
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: token
+
+---
+# Source: donetick/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: donetick-key
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-key
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: jwt-secret
+      remoteRef:
+        key: /cl01tl/donetick/key
+        property: jwt-secret
+
+---
+# Source: donetick/charts/donetick/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: donetick
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: donetick
+    helm.sh/chart: donetick-5.3.0
+  annotations:
+    gethomepage.dev/description: Donetick
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Knowledge
+    gethomepage.dev/icon: sh-donetick.webp
+    gethomepage.dev/name: Tasks
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://donetick.donetick:80/api/v1/health
+    gethomepage.dev/weight: "300"
+  namespace: donetick
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "donetick.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: donetick
+          namespace: donetick
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: donetick/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: donetick-postgres-backup
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  retentionPolicy: 7d
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/donetick/donetick-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: donetick-postgres-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: donetick-postgres-backup-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: donetick-postgres-backup-secret
+        key: ACCESS_REGION
+
+---
+# Source: donetick/charts/postgres-cluster/templates/object-store.yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: donetick-postgres-recovery
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-recovery
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://postgres-backups/cl01tl/donetick/donetick-postgres-cluster
+    endpointURL: https://a.s3.alexlebens.dev
+    wal:
+      compression: snappy
+      maxParallel: 1
+    data:
+      compression: snappy
+      jobs: 1
+    s3Credentials:
+      accessKeyId:
+        name: donetick-postgres-recovery-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: donetick-postgres-recovery-secret
+        key: ACCESS_SECRET_KEY
+      region:
+        name: donetick-postgres-recovery-secret
+        key: ACCESS_REGION
+
+---
+# Source: donetick/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: donetick
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Donetick"
+  launchUrl: https://donetick.alexlebens.dev
+  description: "Open-source task & chore management."
+  callbackUrls:
+    - https://donetick.alexlebens.dev/auth/oauth2
+    - donetick://auth/oauth2
+  pkceEnabled: false
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 9BA1DA0D-AEFD-7EB5-118A-9DFB4F7B6D38
+  clientSecretRef:
+    name: donetick-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/donetick.webp
+
+---
+# Source: donetick/charts/postgres-cluster/templates/pod-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: donetick-postgres-cluster
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: donetick-postgres-cluster
+      cnpg.io/podRole: instance
+  podMetricsEndpoints:
+    - port: metrics
+
+---
+# Source: donetick/charts/cloudflared/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: cloudflared
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: donetick
+spec:
+  prober:
+    url: blackbox-cloudflare.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://donetick.alexlebens.dev
+
+---
+# Source: donetick/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-donetick-http-2xx
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-donetick-http-2xx
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://donetick.donetick:80
+
+---
+# Source: donetick/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-donetick-http-2xx
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-donetick-http-2xx
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://donetick.alexlebens.dev
+
+---
+# Source: donetick/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-donetick-http-2xx
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-donetick-http-2xx
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://donetick.alexlebens.dev
+
+---
+# Source: donetick/charts/cloudflared/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: donetick
+spec:
+  groups:
+    - name: cloudflared.rules
+      rules:
+        - alert: CloudflaredDown
+          annotations:
+            description: Cloudflared tunnel has lost connection to the edge.
+            summary: Cloudflared tunnel {{ "{{" }} $labels.tunnel_id }} is down
+          expr: cloudflared_tunnel_active == 0
+          for: 1m
+          labels:
+            severity: critical
+
+---
+# Source: donetick/charts/postgres-cluster/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: donetick-postgres-alert-rules
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-alert-rules
+    cnpg.io/cluster: donetick-postgres-cluster
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: cloudnative-pg/donetick-postgres
+      rules:
+        - alert: CNPGClusterBackendsWaitingWarning
+          annotations:
+            summary: CNPG Cluster a backend is waiting for longer than 5 minutes.
+            description: |-
+              Pod {{ $labels.pod }} has {{ $value }} backend(s) waiting for longer than 5 minutes.
+          expr: |
+            cnpg_backends_waiting_total{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterDatabaseDeadlockConflictsWarning
+          annotations:
+            summary: CNPG Cluster has over 10 deadlock conflicts.
+            description: |-
+              There were {{ $value }} deadlock conflicts in the last 5 minutes on {{ $labels.pod }}.
+          expr: |
+            increase(cnpg_pg_stat_database_deadlocks{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}[5m]) > 10
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterHACritical
+          annotations:
+            summary: CNPG Cluster has no standby replicas!
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has no ready standby replicas. Your cluster at a severe
+              risk of data loss and downtime if the primary instance fails.
+          
+              The primary instance is still online and able to serve queries, although connections to the `-ro` endpoint
+              will fail. The `-r` endpoint is operating at reduced capacity and all traffic is being served by the main.
+          
+              This can happen during a normal fail-over or automated minor version upgrades in a cluster with 2 or less
+              instances. The replaced instance may need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be always trigger if your cluster is configured to run with only 1 instance. In this
+              case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHACritical.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="donetick"} - cnpg_pg_replication_is_wal_receiver_up{namespace="donetick"}) < 1
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="donetick"}) == 0)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterHAWarning
+          annotations:
+            summary: CNPG Cluster less than 2 standby replicas.
+            description: |-
+              CloudNativePG Cluster "{{ $labels.job }}" has only {{ $value }} standby replicas, putting
+              your cluster at risk if another instance fails. The cluster is still able to operate normally, although
+              the `-ro` and `-r` endpoints operate at reduced capacity.
+          
+              This can happen during a normal fail-over or automated minor version upgrades. The replaced instance may
+              need some time to catch-up with the cluster primary instance.
+          
+              This alarm will be constantly triggered if your cluster is configured to run with less than 3 instances.
+              In this case you may want to silence it.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHAWarning.md
+          expr: |
+            max by (job) (cnpg_pg_replication_streaming_replicas{namespace="donetick"} - cnpg_pg_replication_is_wal_receiver_up{namespace="donetick"}) < 2
+              and on (job)
+            (max by (job) (cnpg_collector_replica_mode{namespace="donetick"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            summary: CNPG Instance maximum number of connections critical!
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            summary: CNPG Instance is approaching the maximum number of connections.
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" instance {{ $labels.pod }} is using {{ $value }}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            summary: CNPG Cluster high replication lag
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" is experiencing a high replication lag of
+              {{ $value }}s.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="donetick",pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            summary: CNPG instance metrics exporter is hung
+            description: |-
+              CloudNativePG instance "donetick/{{ $labels.pod }}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+          
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+          expr: |
+            up{namespace="donetick",pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            summary: CNPG Cluster instances are located on the same node.
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" has {{ $value }}
+              instances on the same node {{ $labels.node }}.
+          
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+          expr: |
+            count by (node) (kube_pod_info{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLastFailedArchiveTimeWarning
+          annotations:
+            summary: CNPG Cluster last time archiving failed.
+            description: |-
+              WAL archiving has been failing for more than 15 minutes on {{ $labels.pod }}.
+          expr: |
+            (cnpg_pg_stat_archiver_last_failed_time{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} - cnpg_pg_stat_archiver_last_archived_time{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrorsCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication errors
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors in the last 5 minutes.
+          
+              CRITICAL: High error rate indicates persistent replication issues requiring immediate attention. This could lead to significant data inconsistency or complete replication failure. Errors include both apply errors and sync errors. The subscription may stop working if errors continue.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") >= 5
+          for: 0m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationErrors
+          annotations:
+            summary: CNPG Cluster logical replication errors detected
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription has experienced {{ $value }} errors.
+          
+              This includes both apply errors (during normal replication) and sync errors (during initial table sync). Errors indicate data consistency issues that need immediate attention to prevent data divergence.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationErrors.md
+          expr: |
+            label_replace(max by (namespace, job, subname) (increase(cnpg_pg_stat_subscription_apply_error_count[5m]) + increase(cnpg_pg_stat_subscription_sync_error_count[5m])), "cluster", "$1", "job", ".+/(.+)") > 0
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            summary: CNPG Cluster critical logical replication lag
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing critical replication lag!
+              Current lag: {{ $value }}s
+          
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            summary: CNPG Cluster logical replication lagging
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription is experiencing replication lag.
+              Current lag: {{ $value }}s
+          
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStoppedCritical
+          annotations:
+            summary: CNPG Cluster logical replication subscription CRITICAL
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription is in a critical state.
+          
+              CRITICAL: The subscription has been stopped for more than 15 minutes. This will lead to significant data divergence and requires immediate intervention.
+          
+              Status: 
+              Duration: {{ $value }}s
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 15m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLogicalReplicationStopped
+          annotations:
+            summary: CNPG Cluster logical replication subscription stopped
+            description: |-
+              CloudNativePG Cluster's "donetick/donetick-postgres-cluster" "{{ $labels.subname }}" subscription is stopped.
+          
+              Status: 
+          
+              The subscription is not actively replicating data. This could be intentional (disabled) or due to an issue preventing the subscription from working.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationStopped.md
+          expr: |
+            (
+              # Subscription is explicitly disabled
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 0
+            ) or (
+              # Subscription is enabled but stuck (no worker process with significant lag)
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_enabled), "cluster", "$1", "job", ".+/(.+)") == 1
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_pid), "cluster", "$1", "job", ".+/(.+)") == 0
+              and label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 0.1
+            )
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLongRunningTransactionWarning
+          annotations:
+            summary: CNPG Cluster query is taking longer than 5 minutes.
+            description: |-
+              CloudNativePG Cluster Pod {{ $labels.pod }}
+              is taking {{ $value }}s (more than 5 minutes) for a query.
+          expr: |-
+            cnpg_backends_max_tx_duration_seconds{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            summary: CNPG Instance is running out of disk space!
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            summary: CNPG Instance is running out of disk space.
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="donetick", persistentvolumeclaim=~"donetick-postgres-cluster-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterOffline
+          annotations:
+            summary: CNPG Cluster has no running instances!
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" has no ready instances.
+          
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+          expr: |
+            (count(cnpg_collector_up{namespace="donetick",pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterPGDatabaseXidAgeWarning
+          annotations:
+            summary: CNPG Cluster has a number of transactions from the frozen XID to the current one.
+            description: |-
+              {{ $value }} transactions from frozen xid (over 300,000,000)
+              on pod {{ $labels.pod }}.
+          expr: |
+            cnpg_pg_database_xid_age{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} > 300000000
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterPGReplicationWarning
+          annotations:
+            summary: CNPG Cluster standby is lagging behind the primary.
+            description: |-
+              Standby {{ $labels.pod }} is lagging behind by {{ $value }}s (over 5 minutes).
+          expr: |
+            cnpg_pg_replication_lag{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} > 300
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            summary: CNPG Cluster very high physical replication lag
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" is experiencing a very high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="donetick",pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            severity: critical
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            summary: CNPG Cluster high physical replication lag
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" is experiencing a high physical replication lag of {{ $value }}ms.
+          
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="donetick",pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterReplicaFailingReplicationWarning
+          annotations:
+            summary: CNPG Cluster has a replica failing to replicate.
+            description: |-
+              Replica {{ $labels.pod }}
+              is failing to replicate.
+          expr: |
+            cnpg_pg_replication_in_recovery{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} > cnpg_pg_replication_is_wal_receiver_up{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"}
+          for: 1m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            summary: CNPG Cluster instances in the same zone.
+            description: |-
+              CloudNativePG Cluster "donetick/donetick-postgres-cluster" has instances in the same availability zone.
+          
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+          expr: |
+            3 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="donetick", pod=~"donetick-postgres-cluster-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            severity: warning
+            namespace: donetick
+            cnpg_cluster: donetick-postgres-cluster
+
+---
+# Source: donetick/charts/postgres-cluster/templates/scheduled-backup.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: donetick-postgres-scheduled-backup
+  namespace: donetick
+  labels:
+    app.kubernetes.io/name: donetick-postgres-scheduled-backup
+    helm.sh/chart: postgres-cluster-9.1.0
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  immediate: true
+  suspend: false
+  schedule: "0 15 5 * * *"
+  backupOwnerReference: self
+  target: prefer-standby
+  cluster:
+    name: donetick-postgres-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      barmanObjectName: donetick-postgres-backup
+
+---
+# Source: donetick/charts/cloudflared/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: donetick-cloudflared
+  labels:
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: donetick
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - donetick
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: donetick
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - interval: 30s
+      path: /metrics
+      port: metrics
+      scrapeTimeout: 10s
+
+
+
+
+
+
+
+
+
+---
+# Source: donetick/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: donetick
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: donetick
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: donetick
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "donetick"
+            - name: namespace
+              value: "donetick"
+            - name: argocdApp
+              value: "donetick"
+
+---
+# Source: donetick/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: donetick
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: donetick
+    app.kubernetes.io/instance: donetick
+    app.kubernetes.io/part-of: donetick
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/donetick

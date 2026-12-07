@@ -1,0 +1,1611 @@
+---
+# Source: tubearchivist/templates/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tubearchivist
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+
+
+
+
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tubearchivist-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tubearchivist-valkey-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="tubearchivist-valkey-0.tubearchivist-valkey-headless.tubearchivist.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip tubearchivist-valkey-$POD_INDEX.tubearchivist-valkey-headless.tubearchivist.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
+---
+# Source: tubearchivist/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tubearchivist-nfs-storage
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist-nfs-storage
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-client
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /volume1/Storage/YouTube
+    server: synology-bond.alexlebens.dev
+  mountOptions:
+    - vers=4
+    - minorversion=1
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: tubearchivist
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "40Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: tubearchivist/templates/persistent-volume-claim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tubearchivist-nfs-storage
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist-nfs-storage
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  volumeName: tubearchivist-nfs-storage
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    app.kubernetes.io/service: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 24000
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/name: tubearchivist
+
+  
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    app.kubernetes.io/service: tubearchivist-metrics
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9114
+      targetPort: 9114
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: metrics
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/name: tubearchivist
+
+
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist-valkey-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist-valkey-headless
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist-valkey-read
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tubearchivist-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    statefulset.kubernetes.io/pod-name: tubearchivist-valkey-0
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tubearchivist-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: tubearchivist
+      app.kubernetes.io/name: tubearchivist
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: tubearchivist
+        app.kubernetes.io/name: tubearchivist
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: tubearchivist
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+      initContainers: 
+        - env:
+          - name: VPN_SERVICE_PROVIDER
+            value: airvpn
+          - name: VPN_TYPE
+            value: wireguard
+          - name: WIREGUARD_PRIVATE_KEY
+            valueFrom:
+              secretKeyRef:
+                key: private-key
+                name: airvpn-wireguard-conf
+          - name: WIREGUARD_PRESHARED_KEY
+            valueFrom:
+              secretKeyRef:
+                key: preshared-key
+                name: airvpn-wireguard-conf
+          - name: WIREGUARD_ADDRESSES
+            valueFrom:
+              secretKeyRef:
+                key: addresses
+                name: airvpn-wireguard-conf
+          - name: FIREWALL_VPN_INPUT_PORTS
+            valueFrom:
+              secretKeyRef:
+                key: input-ports
+                name: airvpn-wireguard-conf
+          - name: FIREWALL_OUTBOUND_SUBNETS
+            value: 127.0.0.0/8,192.168.1.0/24,10.244.0.0/16,10.96.0.0/12
+          - name: FIREWALL_INPUT_PORTS
+            value: 24000,4180,44180
+          image: ghcr.io/qdm12/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                - /bin/sh
+                - -c
+                - (ip rule del table 51820; ip -6 rule del table 51820) || true
+          name: gluetun
+          readinessProbe:
+            exec:
+              command:
+              - /gluetun-entrypoint
+              - healthcheck
+            failureThreshold: 5
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          restartPolicy: Always
+          securityContext:
+            capabilities:
+              add:
+              - NET_ADMIN
+              - SYS_MODULE
+            privileged: true
+      containers: 
+        - image: brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:d7d34108b76e52c7d3b575fe9e797e4bf41c1b2a08f80c5292eff6f851ce8472
+          name: bgutil
+          resources:
+            requests:
+              cpu: 5m
+              memory: 130Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: ES_URL
+            value: https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
+          - name: ES_DISABLE_VERIFY_SSL
+            value: "true"
+          - name: REDIS_CON
+            value: redis://tubearchivist-valkey.tubearchivist.svc.cluster.local:6379
+          - name: TA_HOST
+            value: https://tubearchivist.alexlebens.dev http://tubearchivist.tubearchivist:80/
+          - name: TA_PORT
+            value: "24000"
+          - name: TA_USERNAME
+            value: admin
+          - name: TA_LOGIN_AUTH_MODE
+            value: forwardauth
+          - name: TA_AUTH_PROXY_USERNAME_HEADER
+            value: X_FORWARDED_USER
+          - name: TA_AUTH_PROXY_LOGOUT_URL
+            value: https://tubearchivist.alexlebens.dev/oauth2/sign_out
+          envFrom:
+          - secretRef:
+              name: tubearchivist-config
+          image: bbilly1/tubearchivist:v0.6.1@sha256:f316baf5263588f47f63343e9145c59c59c1b37489249c2c303f5ea8c430a9e6
+          livenessProbe:
+            exec:
+              command:
+              - curl
+              - -f
+              - http://localhost:24000/api/health/
+            failureThreshold: 5
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            successThreshold: 1
+            timeoutSeconds: 15
+          name: main
+          resources:
+            requests:
+              cpu: 20m
+              memory: 1000Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+          - mountPath: /cache
+            name: data
+          - mountPath: /youtube
+            name: youtube
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:24000
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_USER_ID_CLAIM
+            value: preferred_username
+          - name: OAUTH2_PROXY_SCOPE
+            value: openid profile email
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_PASS_BASIC_AUTH
+            value: "false"
+          - name: OAUTH2_PROXY_REVERSE_PROXY
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          - name: OAUTH2_PROXY_SKIP_AUTH_ROUTES
+            value: ^/static/.*|^/img/.*|^/favicon.*
+          - name: OAUTH2_PROXY_SKIP_AUTH_STRIP_HEADERS
+            value: "false"
+          envFrom:
+          - secretRef:
+              name: tubearchivist-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+          name: oauth
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 4180
+          resources:
+            requests:
+              cpu: 1m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: tubearchivist
+        - name: youtube
+          persistentVolumeClaim:
+            claimName: tubearchivist-nfs-storage
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/controller: metrics
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: metrics
+      app.kubernetes.io/instance: tubearchivist
+      app.kubernetes.io/name: tubearchivist
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: metrics
+        app.kubernetes.io/instance: tubearchivist
+        app.kubernetes.io/name: tubearchivist
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: tubearchivist
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - --es.uri=https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
+          - --es.ssl-skip-verify
+          image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6
+          name: main
+          resources:
+            requests:
+              cpu: 1m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tubearchivist-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: tubearchivist-valkey-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: tubearchivist
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-path"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: tubearchivist
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "a52c335372c5632d0643f36135704cf7"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: tubearchivist-valkey
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG) exit 0;; esac;
+                echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -c
+              - r=$('valkey-cli' '-p' '6379' 'ping' 2>&1); case "$r" in PONG|LOADING*) exit
+                0;; esac; echo "$r"; exit 1
+            failureThreshold: 3
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: tubearchivist-valkey
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: tubearchivist-valkey-init-scripts
+            defaultMode: 0555
+
+---
+# Source: tubearchivist/templates/elasticsearch.yaml
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: elasticsearch-tubearchivist
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: elasticsearch-tubearchivist
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  # renovate: datasource=docker depName=elasticsearch
+  version: 9.5.7
+  auth:
+    fileRealm:
+      - secretName: tubearchivist-elasticsearch-config
+  nodeSets:
+    - name: default
+      count: 2
+      config:
+        node.store.allow_mmap: false
+        path.repo: /usr/share/elasticsearch/data/snapshot
+      podTemplate:
+        metadata:
+          annotations:
+            enable.version-checker.io/elasticsearch: "false"
+            enable.version-checker.io/elastic-internal-init-filesystem: "false"
+            enable.version-checker.io/elastic-internal-suspend: "false"
+        spec:
+          volumes:
+            - name: tubearchivist-data-nfs-storage
+              nfs:
+                path: /volume1/Data/TubeArchivist
+                server: synology-bond.alexlebens.dev
+          containers:
+            - name: elasticsearch
+              volumeMounts:
+                - name: tubearchivist-data-nfs-storage
+                  mountPath: /usr/share/elasticsearch/data/snapshot
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 10Gi
+            storageClassName: ceph-block
+
+---
+# Source: tubearchivist/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tubearchivist-oauth-proxy
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/tubearchivist
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/tubearchivist
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/tubearchivist
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+
+---
+# Source: tubearchivist/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tubearchivist-config
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist-config
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: ELASTIC_PASSWORD
+      remoteRef:
+        key: /cl01tl/tubearchivist/elasticsearch
+        property: password
+    - secretKey: TA_PASSWORD
+      remoteRef:
+        key: /cl01tl/tubearchivist/config
+        property: password
+
+
+---
+# Source: tubearchivist/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tubearchivist-elasticsearch-config
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist-elasticsearch-config
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: username
+      remoteRef:
+        key: /cl01tl/tubearchivist/elasticsearch
+        property: username
+    - secretKey: password
+      remoteRef:
+        key: /cl01tl/tubearchivist/elasticsearch
+        property: password
+    - secretKey: roles
+      remoteRef:
+        key: /cl01tl/tubearchivist/elasticsearch
+        property: roles
+
+
+---
+# Source: tubearchivist/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: airvpn-wireguard-conf
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: airvpn-wireguard-conf
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: conf
+      remoteRef:
+        key: /airvpn/config
+        property: conf
+    - secretKey: addresses
+      remoteRef:
+        key: /airvpn/config
+        property: addresses
+    - secretKey: input-ports
+      remoteRef:
+        key: /airvpn/config
+        property: input-ports
+    - secretKey: private-key
+      remoteRef:
+        key: /airvpn/config
+        property: private-key
+    - secretKey: preshared-key
+      remoteRef:
+        key: /airvpn/config
+        property: preshared-key
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: tubearchivist
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  annotations:
+    gethomepage.dev/description: TubeArchivist
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Content
+    gethomepage.dev/href: https://tubearchivist.alexlebens.dev/login
+    gethomepage.dev/icon: sh-tube-archivist-light.webp
+    gethomepage.dev/name: Youtube Archiver
+    gethomepage.dev/podSelector: ""
+    gethomepage.dev/siteMonitor: http://tubearchivist.tubearchivist:80
+    gethomepage.dev/weight: "300"
+  namespace: tubearchivist
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "tubearchivist.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: tubearchivist
+          namespace: tubearchivist
+          port: 80
+          weight: 1
+      matches:
+        - headers:
+          - name: Authorization
+            type: RegularExpression
+            value: ^Token .*
+        - method: OPTIONS
+          path:
+            type: PathPrefix
+            value: /api
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: tubearchivist
+          namespace: tubearchivist
+          port: 4180
+          weight: 1
+
+
+
+
+
+
+
+---
+# Source: tubearchivist/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: tubearchivist
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "TubeArchivist"
+  launchUrl: https://tubearchivist.alexlebens.dev
+  description: "Your self-hosted YouTube media server."
+  callbackUrls:
+    - https://tubearchivist.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 6E47FD34-A072-4A91-B315-09F2770C4623
+  clientSecretRef:
+    name: tubearchivist-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/tube-archivist.webp
+
+---
+# Source: tubearchivist/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-tubearchivist-http-2xx
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-tubearchivist-http-2xx
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://tubearchivist.tubearchivist:80
+
+---
+# Source: tubearchivist/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-tubearchivist-http-2xx
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-tubearchivist-http-2xx
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://tubearchivist.alexlebens.dev
+
+---
+# Source: tubearchivist/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-tubearchivist-http-2xx
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-tubearchivist-http-2xx
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://tubearchivist.alexlebens.dev
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tubearchivist-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: tubearchivist-valkey
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="tubearchivist-valkey-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="tubearchivist-valkey-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="tubearchivist-valkey-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="tubearchivist-valkey-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="tubearchivist-valkey-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+
+---
+# Source: tubearchivist/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: elasticsearch
+  namespace: tubearchivist
+  labels:
+    app.kubernetes.io/name: elasticsearch
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  groups:
+    - name: ElasticsearchExporter
+      rules:
+        - alert: ElasticsearchHeapUsageTooHigh
+          expr: (elasticsearch_jvm_memory_used_bytes{area="heap"} / elasticsearch_jvm_memory_max_bytes{area="heap"}) * 100 > 90 and elasticsearch_jvm_memory_max_bytes{area="heap"} > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch Heap Usage Too High (instance {{ $labels.instance }})
+            description: "The heap usage is over 90%\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchHeapUsageWarning
+          expr: (elasticsearch_jvm_memory_used_bytes{area="heap"} / elasticsearch_jvm_memory_max_bytes{area="heap"}) * 100 > 80 and elasticsearch_jvm_memory_max_bytes{area="heap"} > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch Heap Usage warning (instance {{ $labels.instance }})
+            description: "The heap usage is over 80%\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchDiskOutOfSpace
+          expr: elasticsearch_filesystem_data_available_bytes / elasticsearch_filesystem_data_size_bytes * 100 < 10 and elasticsearch_filesystem_data_size_bytes > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch disk out of space (instance {{ $labels.instance }})
+            description: "The disk usage is over 90%\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchDiskSpaceLow
+          expr: elasticsearch_filesystem_data_available_bytes / elasticsearch_filesystem_data_size_bytes * 100 < 20 and elasticsearch_filesystem_data_size_bytes > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch disk space low (instance {{ $labels.instance }})
+            description: "The disk usage is over 80%\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchClusterRed
+          expr: elasticsearch_cluster_health_status{color="red"} == 1
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch Cluster Red (instance {{ $labels.instance }})
+            description: "Elastic Cluster Red status\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchClusterYellow
+          expr: elasticsearch_cluster_health_status{color="yellow"} == 1
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch Cluster Yellow (instance {{ $labels.instance }})
+            description: "Elastic Cluster Yellow status\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+          # 1m delay allows a restart without triggering an alert.
+        - alert: ElasticsearchHealthyNodes
+          expr: elasticsearch_cluster_health_number_of_nodes < 3
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch Healthy Nodes (instance {{ $labels.instance }})
+            description: "Missing node in Elasticsearch cluster\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+          # 1m delay allows a restart without triggering an alert.
+        - alert: ElasticsearchHealthyDataNodes
+          expr: elasticsearch_cluster_health_number_of_data_nodes < 3
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch Healthy Data Nodes (instance {{ $labels.instance }})
+            description: "Missing data node in Elasticsearch cluster\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchRelocatingShards
+          expr: elasticsearch_cluster_health_relocating_shards > 0
+          for: 0m
+          labels:
+            severity: info
+          annotations:
+            summary: Elasticsearch relocating shards (instance {{ $labels.instance }})
+            description: "Elasticsearch is relocating shards\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchRelocatingShardsTooLong
+          expr: elasticsearch_cluster_health_relocating_shards > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch relocating shards too long (instance {{ $labels.instance }})
+            description: "Elasticsearch has been relocating shards for 15min\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchInitializingShards
+          expr: elasticsearch_cluster_health_initializing_shards > 0
+          for: 0m
+          labels:
+            severity: info
+          annotations:
+            summary: Elasticsearch initializing shards (instance {{ $labels.instance }})
+            description: "Elasticsearch is initializing shards\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchInitializingShardsTooLong
+          expr: elasticsearch_cluster_health_initializing_shards > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch initializing shards too long (instance {{ $labels.instance }})
+            description: "Elasticsearch has been initializing shards for 15 min\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchUnassignedShards
+          expr: elasticsearch_cluster_health_unassigned_shards > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Elasticsearch unassigned shards (instance {{ $labels.instance }})
+            description: "Elasticsearch has unassigned shards\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchPendingTasks
+          expr: elasticsearch_cluster_health_number_of_pending_tasks > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch pending tasks (instance {{ $labels.instance }})
+            description: "Elasticsearch has pending tasks. Cluster works slowly.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchNoNewDocuments
+          expr: increase(elasticsearch_indices_indexing_index_total{es_data_node="true"}[10m]) < 1
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch no new documents (instance {{ $labels.instance }})
+            description: "No new documents for 10 min!\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+          # Threshold of 10ms (0.01s) per indexing operation is a rough default. Adjust based on your document size and cluster performance.
+        - alert: ElasticsearchHighIndexingLatency
+          expr: rate(elasticsearch_indices_indexing_index_time_seconds_total[5m]) / rate(elasticsearch_indices_indexing_index_total[5m]) > 0.01 and rate(elasticsearch_indices_indexing_index_total[5m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch High Indexing Latency (instance {{ $labels.instance }})
+            description: "The indexing latency on Elasticsearch cluster is higher than the threshold (current value: {{ $value }}s).\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+          # Threshold of 10000 ops/s is a rough default. Adjust based on your cluster capacity and expected workload.
+        - alert: ElasticsearchHighIndexingRate
+          expr: sum(rate(elasticsearch_indices_indexing_index_total[1m]))> 10000
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch High Indexing Rate (instance {{ $labels.instance }})
+            description: "The indexing rate on Elasticsearch cluster is higher than the threshold.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+          # Threshold of 100 queries/s is very low for most production clusters. Adjust based on your expected query volume.
+        - alert: ElasticsearchHighQueryRate
+          expr: sum(rate(elasticsearch_indices_search_query_total[1m])) > 100
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch High Query Rate (instance {{ $labels.instance }})
+            description: "The query rate on Elasticsearch cluster is higher than the threshold.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+        - alert: ElasticsearchHighQueryLatency
+          expr: rate(elasticsearch_indices_search_query_time_seconds[1m]) / rate(elasticsearch_indices_search_query_total[1m]) > 1 and rate(elasticsearch_indices_search_query_total[1m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Elasticsearch High Query Latency (instance {{ $labels.instance }})
+            description: "The query latency on Elasticsearch cluster is higher than the threshold (current value: {{ $value }}s).\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - tubearchivist
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: tubearchivist-metrics
+      app.kubernetes.io/name: tubearchivist
+      app.kubernetes.io/instance: tubearchivist
+  endpoints:
+    - port: metrics
+
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tubearchivist-oauth
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.3.0
+  namespace: tubearchivist
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - tubearchivist
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: tubearchivist
+      app.kubernetes.io/name: tubearchivist
+      app.kubernetes.io/instance: tubearchivist
+  endpoints:
+    - port: oauth-metrics
+
+
+
+
+  
+
+  
+
+---
+# Source: tubearchivist/charts/valkey/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tubearchivist-valkey
+  labels:
+    helm.sh/chart: valkey-1.1.0
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/version: "9.2.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - tubearchivist
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: tubearchivist
+      app.kubernetes.io/component: metrics
+
+---
+# Source: tubearchivist/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: tubearchivist
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: tubearchivist
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: tubearchivist
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "tubearchivist"
+            - name: namespace
+              value: "tubearchivist"
+            - name: argocdApp
+              value: "tubearchivist"
+
+---
+# Source: tubearchivist/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: tubearchivist
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: tubearchivist
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/part-of: tubearchivist
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/tubearchivist

@@ -1,0 +1,1528 @@
+---
+# Source: trek/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trek-cloudflared
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: trek
+
+
+
+
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trek
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    helm.sh/chart: trek-5.3.0
+  namespace: trek
+
+
+
+
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: trek-data
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    helm.sh/chart: trek-5.3.0
+  namespace: trek
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "2Gi"
+  storageClassName: "ceph-block"
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: trek-uploads
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    helm.sh/chart: trek-5.3.0
+  namespace: trek
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "5Gi"
+  storageClassName: "ceph-block"
+
+
+---
+# Source: trek/charts/cloudflared/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: trek-cloudflared
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/service: trek-cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: trek
+spec:
+  type: ClusterIP
+  ports:
+    - port: 20241
+      targetPort: 20241
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/name: cloudflared
+
+
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: trek
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    app.kubernetes.io/service: trek
+    helm.sh/chart: trek-5.3.0
+  namespace: trek
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 3000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/name: trek
+
+
+
+
+
+
+  
+
+  
+
+---
+# Source: trek/charts/cloudflared/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trek-cloudflared
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: trek
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: trek
+      app.kubernetes.io/name: cloudflared
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: trek
+        app.kubernetes.io/name: cloudflared
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: trek-cloudflared
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cloudflared
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - tunnel
+          - --protocol
+          - auto
+          - --no-autoupdate
+          - --metrics
+          - 0.0.0.0:20241
+          - run
+          - --token
+          - $(CF_MANAGED_TUNNEL_TOKEN)
+          env:
+          - name: CF_MANAGED_TUNNEL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: cf-tunnel-token
+                name: trek-cloudflared-secret
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 20241
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 30Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+
+
+  
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trek
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    helm.sh/chart: trek-5.3.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: trek
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: trek
+      app.kubernetes.io/name: trek
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: trek
+        app.kubernetes.io/name: trek
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: trek
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: NODE_ENV
+            value: production
+          - name: PORT
+            value: "3000"
+          - name: TZ
+            value: America/Chicago
+          - name: ENCRYPTION_KEY
+            valueFrom:
+              secretKeyRef:
+                key: encryption-key
+                name: trek-key
+          - name: ALLOWED_ORIGINS
+            value: https://trek.alexlebens.dev,https://ai.alexlebens.dev
+          - name: TRUST_PROXY
+            value: "1"
+          - name: ALLOW_INTERNAL_NETWORK
+            value: "true"
+          - name: APP_URL
+            value: https://trek.alexlebens.dev
+          - name: OIDC_ISSUER
+            value: https://auth.alexlebens.dev
+          - name: OIDC_DISCOVERY_URL
+            value: https://auth.alexlebens.dev/.well-known/openid-configuration
+          - name: OIDC_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                key: clientId
+                name: trek-oidc-secret
+          - name: OIDC_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                key: clientSecret
+                name: trek-oidc-secret
+          - name: OIDC_DISPLAY_NAME
+            value: AlexAuth
+          - name: OIDC_ADMIN_CLAIM
+            value: groups
+          - name: OIDC_ADMIN_VALUE
+            value: admin
+          - name: OIDC_SCOPE
+            value: openid email profile groups
+          - name: ADMIN_EMAIL
+            valueFrom:
+              secretKeyRef:
+                key: admin-email
+                name: trek-config
+          - name: ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: admin-password
+                name: trek-config
+          - name: SMTP_HOST
+            value: postfix.postfix.svc.cluster.local
+          - name: SMTP_PORT
+            value: "587"
+          - name: SMTP_FROM
+            value: trek@alexlebens.dev
+          - name: AI_GATEWAY_URL
+            value: http://ai-gateway.ai-gateway:8080/v1
+          - name: AI_GATEWAY_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: apiKey
+                name: trek-ai-gateway
+          image: mauriceboe/trek:5.2.2@sha256:593377c1aa873fca6d5b513b00abde369fbcfae22ec57754bf1a287e2682d1ee
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 370Mi
+          securityContext:
+            capabilities:
+              add:
+              - CHOWN
+              - SETUID
+              - SETGID
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 60
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /app/data
+            name: data
+          - mountPath: /tmp
+            name: tmp
+          - mountPath: /app/uploads
+            name: uploads
+      volumes: 
+        - name: data
+          persistentVolumeClaim:
+            claimName: trek-data
+        - emptyDir: {}
+          name: tmp
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: trek-uploads
+
+
+  
+
+---
+# Source: trek/charts/cloudflared/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-cloudflared-secret
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-cloudflared-secret
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: trek
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: cf-tunnel-token
+      remoteRef:
+        key: /cloudflare/tunnels/trek
+        property: token
+
+---
+# Source: trek/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-oidc-secret
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-oidc-secret
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/trek
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/trek
+        property: clientSecret
+
+---
+# Source: trek/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-data-backup-secret-a
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-data-backup-secret-c
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/charts/volsync-target-data/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-data-backup-secret-d
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-data"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-uploads-backup-secret-a
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-uploads"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-uploads-backup-secret-c
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-uploads"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-uploads-backup-secret-d
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/trek/trek-uploads"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: trek/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-key
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-key
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: encryption-key
+      remoteRef:
+        key: /cl01tl/trek/key
+        property: encryption-key
+
+
+---
+# Source: trek/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-config
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-config
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: admin-email
+      remoteRef:
+        key: /cl01tl/trek/config
+        property: admin-email
+    - secretKey: admin-password
+      remoteRef:
+        key: /cl01tl/trek/config
+        property: admin-password
+
+
+---
+# Source: trek/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trek-ai-gateway
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-ai-gateway
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: apiKey
+      remoteRef:
+        key: /cl01tl/ai-gateway/key
+        property: homelab-virtual-key
+
+---
+# Source: trek/charts/trek/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: trek
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek
+    helm.sh/chart: trek-5.3.0
+  annotations:
+    gethomepage.dev/description: TREK
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Applications
+    gethomepage.dev/icon: sh-trek-light.webp
+    gethomepage.dev/name: Travel
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://trek.trek:80/api/health
+    gethomepage.dev/weight: "200"
+  namespace: trek
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "trek.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: trek
+          namespace: trek
+          port: 80
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+
+
+
+
+
+
+---
+# Source: trek/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: trek
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "TREK"
+  launchUrl: https://trek.alexlebens.dev
+  description: "A self-hosted travel planner to organize your trips, itineraries, and bookings."
+  callbackUrls:
+    - https://trek.alexlebens.dev/api/auth/oidc/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: admin
+      namespace: pocket-id-operator
+    - name: user
+      namespace: pocket-id-operator
+  clientID: B4903AAD-1944-488A-AB5D-6C955F376541
+  clientSecretRef:
+    name: trek-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/trek.webp
+    darkLogoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/trek-light.webp
+
+---
+# Source: trek/charts/cloudflared/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: cloudflared
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: trek
+spec:
+  prober:
+    url: blackbox-cloudflare.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://trek.alexlebens.dev
+
+---
+# Source: trek/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-trek-http-2xx
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-trek-http-2xx
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://trek.trek:80/api/health
+
+---
+# Source: trek/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-trek-http-2xx
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-trek-http-2xx
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://trek.alexlebens.dev
+
+---
+# Source: trek/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-trek-http-2xx
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-trek-http-2xx
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://trek.alexlebens.dev
+
+---
+# Source: trek/charts/cloudflared/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cloudflared
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: cloudflared
+    helm.sh/chart: cloudflared-4.10.0
+    app.kubernetes.io/version: "4.10.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: trek
+spec:
+  groups:
+    - name: cloudflared.rules
+      rules:
+        - alert: CloudflaredDown
+          annotations:
+            description: Cloudflared tunnel has lost connection to the edge.
+            summary: Cloudflared tunnel {{ "{{" }} $labels.tunnel_id }} is down
+          expr: cloudflared_tunnel_active == 0
+          for: 1m
+          labels:
+            severity: critical
+
+---
+# Source: trek/charts/volsync-target-data/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: trek-data-backup
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-data-backup
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="trek", phase="Failed", pod=~"volsync-.*trek-data-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="trek", owner_kind="Job", owner_name=~"volsync-.*trek-data-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: trek-data
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'trek-data'.
+              Target: trek-data-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-data-backup-source-a", obj_namespace="trek"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-data-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: trek-data
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'trek-data' has not completed successfully in 36h (schedule: '25 12 * * *').
+              Target: trek-data-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-data-backup-source-c", obj_namespace="trek"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-data-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: trek-data
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'trek-data' has not completed successfully in 8d (schedule: '10 11 * * 3').
+              Target: trek-data-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-data-backup-source-d", obj_namespace="trek"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-data-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: trek-data
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'trek-data' has not completed successfully in 8d (schedule: '10 10 * * 3').
+              Target: trek-data-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: trek-uploads-backup
+  namespace: trek
+  labels:
+    app.kubernetes.io/name: trek-uploads-backup
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="trek", phase="Failed", pod=~"volsync-.*trek-uploads-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="trek", owner_kind="Job", owner_name=~"volsync-.*trek-uploads-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: trek-uploads
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'trek-uploads'.
+              Target: trek-uploads-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-uploads-backup-source-a", obj_namespace="trek"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-uploads-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: trek-uploads
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'trek-uploads' has not completed successfully in 36h (schedule: '30 12 * * *').
+              Target: trek-uploads-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-uploads-backup-source-c", obj_namespace="trek"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-uploads-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: trek-uploads
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'trek-uploads' has not completed successfully in 8d (schedule: '10 11 * * 4').
+              Target: trek-uploads-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="trek-uploads-backup-source-d", obj_namespace="trek"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="trek", job_name=~"volsync-.*trek-uploads-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: trek-uploads
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'trek-uploads' has not completed successfully in 8d (schedule: '10 10 * * 4').
+              Target: trek-uploads-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: trek/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-data-backup-source-a
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-source-a
+spec:
+  sourcePVC: trek-data
+  trigger:
+    schedule: 25 12 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: trek-data-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-data-backup-source-c
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-source-c
+spec:
+  sourcePVC: trek-data
+  trigger:
+    schedule: 10 11 * * 3
+  restic:
+    pruneIntervalDays: 6
+    repository: trek-data-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/volsync-target-data/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-data-backup-source-d
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-data-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-data-backup-source-d
+spec:
+  sourcePVC: trek-data
+  trigger:
+    schedule: 10 10 * * 3
+  restic:
+    pruneIntervalDays: 34
+    repository: trek-data-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-uploads-backup-source-a
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-source-a
+spec:
+  sourcePVC: trek-uploads
+  trigger:
+    schedule: 30 12 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: trek-uploads-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-uploads-backup-source-c
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-source-c
+spec:
+  sourcePVC: trek-uploads
+  trigger:
+    schedule: 10 11 * * 4
+  restic:
+    pruneIntervalDays: 6
+    repository: trek-uploads-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/volsync-target-uploads/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: trek-uploads-backup-source-d
+  namespace: trek
+  labels:
+    helm.sh/chart: volsync-target-uploads-5.0.0
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: trek-uploads-backup-source-d
+spec:
+  sourcePVC: trek-uploads
+  trigger:
+    schedule: 10 10 * * 4
+  restic:
+    pruneIntervalDays: 34
+    repository: trek-uploads-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    moverSecurityContext:
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+      runAsGroup: 1000
+      runAsUser: 1000
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: trek/charts/cloudflared/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: trek-cloudflared
+  labels:
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/version: 2026.12.0
+    helm.sh/chart: cloudflared-4.10.0
+  namespace: trek
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - trek
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: trek
+      app.kubernetes.io/name: cloudflared
+  endpoints:
+    - interval: 30s
+      path: /metrics
+      port: metrics
+      scrapeTimeout: 10s
+
+
+
+
+
+
+
+
+
+---
+# Source: trek/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: trek
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: trek
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: trek
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "trek"
+            - name: namespace
+              value: "trek"
+            - name: argocdApp
+              value: "trek"
+
+---
+# Source: trek/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: trek
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: trek
+    app.kubernetes.io/instance: trek
+    app.kubernetes.io/part-of: trek
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/trek

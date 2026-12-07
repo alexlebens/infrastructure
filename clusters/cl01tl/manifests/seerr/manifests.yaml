@@ -1,0 +1,664 @@
+---
+# Source: seerr/charts/seerr-chart/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: seerr-seerr-chart
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+
+---
+# Source: seerr/charts/seerr-chart/templates/persistentvolumeclaim.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: seerr-seerr-chart-config
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-block
+  resources:
+    requests:
+      storage: "5Gi"
+---
+# Source: seerr/charts/seerr-chart/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: seerr-seerr-chart
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+  ipFamilyPolicy: PreferDualStack
+
+---
+# Source: seerr/charts/seerr-chart/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: seerr-seerr-chart
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  serviceName: seerr-seerr-chart
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: seerr-chart
+      app.kubernetes.io/instance: seerr
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: seerr-chart-3.11.1
+        app.kubernetes.io/name: seerr-chart
+        app.kubernetes.io/instance: seerr
+        app.kubernetes.io/version: "v3.5.2"
+        app.kubernetes.io/part-of: seerr-chart
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: seerr-seerr-chart
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      hostUsers: true
+      containers:
+        - name: seerr-chart
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: false
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          image: "ghcr.io/seerr-team/seerr:v3.5.2"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 5055
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /api/v1/settings/public
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v1/settings/public
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 40m
+              memory: 480Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              subPath: 
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: seerr-seerr-chart-config
+
+---
+# Source: seerr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: seerr-seerr-chart-config-backup-secret-a
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-secret-a
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/seerr/seerr-seerr-chart-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: seerr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: seerr-seerr-chart-config-backup-secret-c
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-secret-c
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/seerr/seerr-seerr-chart-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: seerr/charts/volsync-target-config/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: seerr-seerr-chart-config-backup-secret-d
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-secret-d
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        RESTIC_REPOSITORY: "s3:{{ .ENDPOINT }}/{{ .BUCKET }}/cl01tl/seerr/seerr-seerr-chart-config"
+  data:
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: BUCKET_NAME
+    - secretKey: RESTIC_PASSWORD
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: RESTIC_PASSWORD
+    - secretKey: AWS_DEFAULT_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/volsync-backups
+        property: AWS_SECRET_ACCESS_KEY
+
+---
+# Source: seerr/charts/seerr-chart/templates/route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: seerr-seerr-chart
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    gethomepage.dev/description: Seerr
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: sh-seerr.webp
+    gethomepage.dev/name: Media Requests
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://seerr-seerr-chart.seerr:80
+    gethomepage.dev/weight: "50"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - seerr.alexlebens.dev
+  rules:
+    - backendRefs:
+        - name: seerr-seerr-chart
+          port: 80
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+# Source: seerr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-seerr-http-2xx
+  namespace: seerr
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-seerr-http-2xx
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://seerr-seerr-chart.seerr:80
+
+---
+# Source: seerr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-seerr-http-2xx
+  namespace: seerr
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-seerr-http-2xx
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://seerr.alexlebens.dev
+
+---
+# Source: seerr/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-seerr-http-2xx
+  namespace: seerr
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-seerr-http-2xx
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://seerr.alexlebens.dev
+
+---
+# Source: seerr/charts/volsync-target-config/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: seerr-seerr-chart-config-backup
+  namespace: seerr
+  labels:
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: volsync.alerts
+      rules:
+        - alert: VolSyncBackupPodFailed
+          expr: |
+            sum by (namespace) (
+              (kube_pod_status_phase{namespace="seerr", phase="Failed", pod=~"volsync-.*seerr-seerr-chart-config-backup-.*"} == 1)
+              * on(namespace, pod) group_left(owner_name)
+              kube_pod_owner{namespace="seerr", owner_kind="Job", owner_name=~"volsync-.*seerr-seerr-chart-config-backup-.*"}
+            ) > 0
+          keep_firing_for: 10m
+          labels:
+            severity: critical
+            pvc: seerr-seerr-chart-config
+          annotations:
+            summary: "VolSync backup pod failed in {{ $labels.namespace }}"
+            description: |
+              {{ $value }} VolSync backup pod(s) failed for PVC 'seerr-seerr-chart-config'.
+              Target: seerr-seerr-chart-config-backup
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-a
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="seerr-seerr-chart-config-backup-source-a", obj_namespace="seerr"}) > 129600
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="seerr", job_name=~"volsync-.*seerr-seerr-chart-config-backup-source-a-.*"})) > 129600
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: a
+            pvc: seerr-seerr-chart-config
+          annotations:
+            summary: "VolSync backup delayed for tier a in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'a' for PVC 'seerr-seerr-chart-config' has not completed successfully in 36h (schedule: '35 11 * * *').
+              Target: seerr-seerr-chart-config-backup-source-a
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-c
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="seerr-seerr-chart-config-backup-source-c", obj_namespace="seerr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="seerr", job_name=~"volsync-.*seerr-seerr-chart-config-backup-source-c-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: c
+            pvc: seerr-seerr-chart-config
+          annotations:
+            summary: "VolSync backup delayed for tier c in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'c' for PVC 'seerr-seerr-chart-config' has not completed successfully in 8d (schedule: '5 11 * * 0').
+              Target: seerr-seerr-chart-config-backup-source-c
+              Namespace: {{ $labels.namespace }}
+        - alert: VolSyncBackupDelayed-d
+          expr: |
+            (
+              (time() - volsync_replicationsource_last_sync_time{obj_name="seerr-seerr-chart-config-backup-source-d", obj_namespace="seerr"}) > 691200
+            ) or (
+              (time() - max by (namespace) (kube_job_status_completion_time{namespace="seerr", job_name=~"volsync-.*seerr-seerr-chart-config-backup-source-d-.*"})) > 691200
+            )
+          for: 15m
+          labels:
+            severity: warning
+            tier: d
+            pvc: seerr-seerr-chart-config
+          annotations:
+            summary: "VolSync backup delayed for tier d in {{ $labels.namespace }}"
+            description: |
+              VolSync backup on tier 'd' for PVC 'seerr-seerr-chart-config' has not completed successfully in 8d (schedule: '5 10 * * 0').
+              Target: seerr-seerr-chart-config-backup-source-d
+              Namespace: {{ $labels.namespace }}
+
+---
+# Source: seerr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: seerr-seerr-chart-config-backup-source-a
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-source-a
+spec:
+  sourcePVC: seerr-seerr-chart-config
+  trigger:
+    schedule: 35 11 * * *
+  restic:
+    pruneIntervalDays: 7
+    repository: seerr-seerr-chart-config-backup-secret-a
+    retain:
+      daily: 7
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: seerr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: seerr-seerr-chart-config-backup-source-c
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-source-c
+spec:
+  sourcePVC: seerr-seerr-chart-config
+  trigger:
+    schedule: 5 11 * * 0
+  restic:
+    pruneIntervalDays: 6
+    repository: seerr-seerr-chart-config-backup-secret-c
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 4
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: seerr/charts/volsync-target-config/templates/replication-source.yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationSource
+metadata:
+  name: seerr-seerr-chart-config-backup-source-d
+  namespace: seerr
+  labels:
+    helm.sh/chart: volsync-target-config-5.0.0
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    app.kubernetes.io/version: "0.17.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: seerr-seerr-chart-config-backup-source-d
+spec:
+  sourcePVC: seerr-seerr-chart-config
+  trigger:
+    schedule: 5 10 * * 0
+  restic:
+    pruneIntervalDays: 34
+    repository: seerr-seerr-chart-config-backup-secret-d
+    retain:
+      daily: 0
+      hourly: 0
+      monthly: 0
+      weekly: 6
+      yearly: 0
+    copyMethod: Snapshot
+    storageClassName: ceph-block
+    volumeSnapshotClassName: ceph-blockpool-snapshot
+    cacheCapacity: 1Gi
+
+---
+# Source: seerr/charts/common-helpers/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: seerr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: seerr
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: seerr
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "seerr"
+            - name: namespace
+              value: "seerr"
+            - name: argocdApp
+              value: "seerr"
+
+---
+# Source: seerr/charts/common-helpers/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: seerr
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: seerr
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/part-of: seerr
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl01tl/helm/seerr
+---
+# Source: seerr/charts/seerr-chart/templates/tests/test-connection.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "seerr-seerr-chart-test-connection"
+  labels:
+    helm.sh/chart: seerr-chart-3.11.1
+    app.kubernetes.io/name: seerr-chart
+    app.kubernetes.io/instance: seerr
+    app.kubernetes.io/version: "v3.5.2"
+    app.kubernetes.io/part-of: seerr-chart
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: wget
+      image: busybox
+      command: ['wget']
+      args: ['seerr-seerr-chart:80']
+  restartPolicy: Never
+
