@@ -1,6 +1,5 @@
 ---
 # Source: librechat/charts/librechat/templates/common.yaml
----
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -11,6 +10,11 @@ metadata:
     app.kubernetes.io/name: librechat
     helm.sh/chart: librechat-5.3.0
   namespace: librechat
+
+
+
+
+
 ---
 # Source: librechat/charts/meilisearch/templates/serviceaccount.yaml
 apiVersion: v1
@@ -26,6 +30,7 @@ metadata:
     app.kubernetes.io/part-of: meilisearch
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/serviceaccount.yaml
 apiVersion: v1
@@ -39,6 +44,7 @@ metadata:
     app.kubernetes.io/version: "9.2.1"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: librechat/charts/meilisearch/templates/configmap.yaml
 apiVersion: v1
@@ -60,6 +66,7 @@ data:
   MEILI_NO_ANALYTICS: "true"
   MEILI_UPGRADE_DB: "true"
   MEILI_EXPERIMENTAL_ENABLE_METRICS: "true"
+
 ---
 # Source: librechat/charts/s3-bucket/templates/config-map.yaml
 apiVersion: v1
@@ -173,6 +180,8 @@ data:
     
       exit ${prune_res}
     fi
+    
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/init_config.yaml
 apiVersion: v1
@@ -304,6 +313,7 @@ data:
 
     # Publish the finished config atomically.
     mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+
 ---
 # Source: librechat/templates/config-map.yaml
 apiVersion: v1
@@ -912,6 +922,8 @@ data:
           scope:
             "trips:read trips:write places:read places:write packing:read packing:write reservations:read reservations:write
             weather:read"
+    
+
 ---
 # Source: librechat/charts/meilisearch/templates/pvc.yaml
 kind: PersistentVolumeClaim
@@ -957,6 +969,9 @@ spec:
     app.kubernetes.io/controller: main
     app.kubernetes.io/instance: librechat
     app.kubernetes.io/name: librechat
+
+  
+
 ---
 # Source: librechat/charts/librechat/templates/common.yaml
 apiVersion: v1
@@ -981,6 +996,16 @@ spec:
     app.kubernetes.io/controller: rag-api
     app.kubernetes.io/instance: librechat
     app.kubernetes.io/name: librechat
+
+
+
+
+
+
+  
+
+  
+
 ---
 # Source: librechat/charts/meilisearch/templates/service.yaml
 apiVersion: v1
@@ -1005,6 +1030,7 @@ spec:
   selector:
     app.kubernetes.io/name: meilisearch
     app.kubernetes.io/instance: librechat
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/metrics-svc.yaml
 apiVersion: v1
@@ -1030,6 +1056,7 @@ spec:
   selector:
     app.kubernetes.io/name: valkey
     app.kubernetes.io/instance: librechat
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/service-headless.yaml
 apiVersion: v1
@@ -1055,6 +1082,7 @@ spec:
   selector:
     app.kubernetes.io/name: valkey
     app.kubernetes.io/instance: librechat
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/service-read.yaml
 apiVersion: v1
@@ -1078,6 +1106,7 @@ spec:
   selector:
     app.kubernetes.io/name: valkey
     app.kubernetes.io/instance: librechat
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/service.yaml
 apiVersion: v1
@@ -1102,6 +1131,122 @@ spec:
     app.kubernetes.io/name: valkey
     app.kubernetes.io/instance: librechat
     statefulset.kubernetes.io/pod-name: librechat-valkey-0
+
+---
+# Source: librechat/charts/librechat/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-rag-api
+  labels:
+    app.kubernetes.io/controller: rag-api
+    app.kubernetes.io/instance: librechat
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: librechat
+    helm.sh/chart: librechat-5.3.0
+  namespace: librechat
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: rag-api
+      app.kubernetes.io/instance: librechat
+      app.kubernetes.io/name: librechat
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: rag-api
+        app.kubernetes.io/instance: librechat
+        app.kubernetes.io/name: librechat
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: librechat
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: RAG_HOST
+            value: 0.0.0.0
+          - name: RAG_PORT
+            value: "8000"
+          - name: DB_HOST
+            value: n8n-postgres-pgvector-cluster-rw.n8n.svc.cluster.local
+          - name: DB_PORT
+            value: "5432"
+          - name: POSTGRES_DB
+            value: app
+          - name: POSTGRES_USER
+            value: app
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: librechat-pgvector-secret
+          - name: PGVECTOR_CREATE_EXTENSION
+            value: "false"
+          - name: EMBEDDINGS_PROVIDER
+            value: openai
+          - name: EMBEDDINGS_MODEL
+            value: embeddinggemma-2:latest
+          - name: RAG_OPENAI_BASEURL
+            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
+          - name: OPENAI_REVERSE_PROXY
+            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
+          - name: RAG_OPENAI_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: ai-gateway-api-key
+                name: librechat-secrets
+          - name: RAG_CHECK_EMBEDDING_CTX_LENGTH
+            value: "false"
+          image: ghcr.io/danny-avila/librechat-rag-api-dev-lite:v0.9.1@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: rag-api
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 180Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: false
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+
 ---
 # Source: librechat/charts/librechat/templates/common.yaml
 apiVersion: apps/v1
@@ -1573,120 +1718,10 @@ spec:
           secret:
             defaultMode: 288
             secretName: librechat-talosconfig
----
-# Source: librechat/charts/librechat/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: librechat-rag-api
-  labels:
-    app.kubernetes.io/controller: rag-api
-    app.kubernetes.io/instance: librechat
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: librechat
-    helm.sh/chart: librechat-5.3.0
-  namespace: librechat
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: rag-api
-      app.kubernetes.io/instance: librechat
-      app.kubernetes.io/name: librechat
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: rag-api
-        app.kubernetes.io/instance: librechat
-        app.kubernetes.io/name: librechat
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: librechat
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1000
-        fsGroupChangePolicy: OnRootMismatch
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - env:
-          - name: RAG_HOST
-            value: 0.0.0.0
-          - name: RAG_PORT
-            value: "8000"
-          - name: DB_HOST
-            value: n8n-postgres-pgvector-cluster-rw.n8n.svc.cluster.local
-          - name: DB_PORT
-            value: "5432"
-          - name: POSTGRES_DB
-            value: app
-          - name: POSTGRES_USER
-            value: app
-          - name: POSTGRES_PASSWORD
-            valueFrom:
-              secretKeyRef:
-                key: password
-                name: librechat-pgvector-secret
-          - name: PGVECTOR_CREATE_EXTENSION
-            value: "false"
-          - name: EMBEDDINGS_PROVIDER
-            value: openai
-          - name: EMBEDDINGS_MODEL
-            value: embeddinggemma-2:latest
-          - name: RAG_OPENAI_BASEURL
-            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
-          - name: OPENAI_REVERSE_PROXY
-            value: http://ai-gateway.ai-gateway.svc.cluster.local:8080/v1
-          - name: RAG_OPENAI_API_KEY
-            valueFrom:
-              secretKeyRef:
-                key: ai-gateway-api-key
-                name: librechat-secrets
-          - name: RAG_CHECK_EMBEDDING_CTX_LENGTH
-            value: "false"
-          image: ghcr.io/danny-avila/librechat-rag-api-dev-lite:v0.9.1@sha256:6454a8e5df26bbef13b901f5ff57b36d3c5fe34c1c994173569398a1e08d76f4
-          livenessProbe:
-            failureThreshold: 5
-            httpGet:
-              path: /health
-              port: 8000
-            initialDelaySeconds: 30
-            periodSeconds: 15
-            timeoutSeconds: 5
-          name: rag-api
-          readinessProbe:
-            failureThreshold: 3
-            httpGet:
-              path: /health
-              port: 8000
-            initialDelaySeconds: 15
-            periodSeconds: 10
-            timeoutSeconds: 5
-          resources:
-            requests:
-              cpu: 10m
-              memory: 180Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: false
-          startupProbe:
-            failureThreshold: 30
-            httpGet:
-              path: /health
-              port: 8000
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            timeoutSeconds: 5
+
+
+  
+
 ---
 # Source: librechat/charts/meilisearch/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -1789,6 +1824,7 @@ spec:
             requests:
               cpu: 2m
               memory: 40Mi
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -1995,6 +2031,7 @@ spec:
           configMap:
             name: librechat-valkey-init-scripts
             defaultMode: 0555
+
 ---
 # Source: librechat/charts/s3-bucket/templates/cron-job.yaml
 apiVersion: batch/v1
@@ -2156,6 +2193,7 @@ spec:
                     secretKeyRef:
                       name: librechat-assets-secret-backup-ntfy
                       key: ntfy-token
+
 ---
 # Source: librechat/charts/s3-bucket/templates/cron-job.yaml
 apiVersion: batch/v1
@@ -2317,6 +2355,7 @@ spec:
                     secretKeyRef:
                       name: librechat-assets-secret-backup-ntfy
                       key: ntfy-token
+
 ---
 # Source: librechat/charts/pocket-id-client/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2343,6 +2382,7 @@ spec:
       remoteRef:
         key: /cl01tl/pocket-id/oidc/librechat
         property: clientSecret
+
 ---
 # Source: librechat/charts/s3-bucket/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2398,6 +2438,7 @@ spec:
       remoteRef:
         key: /s3/b/config
         property: PATH_STYLE
+
 ---
 # Source: librechat/charts/s3-bucket/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2440,6 +2481,7 @@ spec:
       remoteRef:
         key: /s3/a/config
         property: PATH_STYLE
+
 ---
 # Source: librechat/charts/s3-bucket/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2482,6 +2524,7 @@ spec:
       remoteRef:
         key: /s3/c/config
         property: PATH_STYLE
+
 ---
 # Source: librechat/charts/s3-bucket/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2522,6 +2565,7 @@ spec:
       remoteRef:
         key: /cl01tl/ntfy/users/cl01tl
         property: token
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2750,6 +2794,8 @@ spec:
       remoteRef:
         key: /cl01tl/trek/mcp/librechat
         property: clientSecret
+
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2770,6 +2816,8 @@ spec:
       remoteRef:
         key: /cl01tl/librechat/meilisearch
         property: master-key
+
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2790,6 +2838,8 @@ spec:
       remoteRef:
         key: /cl01tl/librechat/mongodb
         property: password
+
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2814,6 +2864,8 @@ spec:
       remoteRef:
         key: /s3/a/keys/mongodb-backups
         property: AWS_SECRET_ACCESS_KEY
+
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2834,6 +2886,8 @@ spec:
       remoteRef:
         key: /cl01tl/n8n/postgres-pgvector
         property: password
+
+
 ---
 # Source: librechat/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -2854,6 +2908,7 @@ spec:
       remoteRef:
         key: /cl01tl/talos/talosconfig
         property: read-config
+
 ---
 # Source: librechat/charts/librechat/templates/common.yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -2895,6 +2950,13 @@ spec:
         - path:
             type: PathPrefix
             value: /
+
+
+
+
+
+
+
 ---
 # Source: librechat/templates/http-route.yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -2961,6 +3023,7 @@ spec:
           namespace: garage-b
           port: 3902
           weight: 1
+
 ---
 # Source: librechat/charts/librechat-mongodb/templates/cluster.yaml
 apiVersion: psmdb.percona.com/v1
@@ -3190,6 +3253,8 @@ spec:
       requests:
         cpu: 200m
         memory: 100M
+
+
 ---
 # Source: librechat/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
 apiVersion: pocketid.internal/v1alpha1
@@ -3222,6 +3287,7 @@ spec:
     key: clientSecret
   logo:
     logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/librechat.webp
+
 ---
 # Source: librechat/templates/pod-monitor.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3242,6 +3308,7 @@ spec:
     - port: metrics
       interval: 30s
       scrapeTimeout: 10s
+
 ---
 # Source: librechat/charts/common-helpers/templates/probe.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3261,6 +3328,7 @@ spec:
     staticConfig:
       static:
         - http://librechat-main.librechat:80/health
+
 ---
 # Source: librechat/charts/common-helpers/templates/probe.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3280,6 +3348,7 @@ spec:
     staticConfig:
       static:
         - https://ai.alexlebens.dev/health
+
 ---
 # Source: librechat/charts/common-helpers/templates/probe.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3299,6 +3368,7 @@ spec:
     staticConfig:
       static:
         - https://ai.alexlebens.dev/health
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/prometheusrules.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3359,6 +3429,7 @@ spec:
           for: 5m
           labels:
             severity: critical
+
 ---
 # Source: librechat/templates/prometheus-rule.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3390,6 +3461,7 @@ spec:
           annotations:
             summary: Meilisearch http response time (instance {{ $labels.instance }})
             description: "Meilisearch http response time is too high\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
 ---
 # Source: librechat/charts/meilisearch/templates/serviceMonitor.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3422,6 +3494,7 @@ spec:
       bearerTokenSecret:
         name: librechat-meilisearch-key
         key: MEILI_MASTER_KEY
+
 ---
 # Source: librechat/charts/valkey/charts/valkey/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3448,6 +3521,7 @@ spec:
       app.kubernetes.io/name: valkey
       app.kubernetes.io/instance: librechat
       app.kubernetes.io/component: metrics
+
 ---
 # Source: librechat/charts/common-helpers/templates/stage.yaml
 apiVersion: kargo.akuity.io/v1alpha1
@@ -3485,6 +3559,7 @@ spec:
               value: "librechat"
             - name: argocdApp
               value: "librechat"
+
 ---
 # Source: librechat/charts/common-helpers/templates/warehouse.yaml
 apiVersion: kargo.akuity.io/v1alpha1
@@ -3526,3 +3601,4 @@ spec:
       command: ['wget']
       args: ['--spider', '--timeout=5', 'librechat-meilisearch:7700']
   restartPolicy: Never
+
