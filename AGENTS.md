@@ -1,9 +1,9 @@
 # Agent Guidelines (Infrastructure)
 
-- **Git & Safety**: Read-only git (`status`, `diff`, `log`). No mutating `kubectl` (`apply`, `delete`, `patch`, `scale`)
-  unless asked. Read-only diagnostics permitted.
+- **Git & Safety**: Read-only git (`status`, `diff`, `log`). Cluster access uses the read-only `agent-readonly@cl01tl`
+  RBAC context (no mutations, `secrets`, or `pods/exec`); prompt the user to run mutating `kubectl` or host commands.
 - **GitOps & State**: Declarative edits only via `clusters/cl01tl/helm/` or `tofu/`. Never edit generated outputs
-  directly. Use `tmp/` for scratch files.
+  directly. Use `/workspace/tmp/` for scratch files.
 - **Helm**: Scaffolding via `mise run new-chart <name> [ns]`; validate via `mise run check-chart <name>` (runs repos,
   build, lint, render, trivy, kubeconform). Use `bjw-s/app-template` v5 with chart alias matching `<app-name>`.
 - **Images**: Pin tag and digest (`<tag>@sha256:<hash>`); prefer Docker Hub; never `latest`.
