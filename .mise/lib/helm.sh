@@ -182,17 +182,25 @@ render_helm_chart() {
     OUT_IS_TEMP=true
   fi
 
-  local HELM_ERR_FILE
+  local HELM_ERR_FILE RAW_TMP
   HELM_ERR_FILE="$(mktemp)"
-  if ! helm template "${HELM_ARGS[@]}" > "${OUT_FILE}" 2>"${HELM_ERR_FILE}"; then
+  RAW_TMP="$(mktemp)"
+  if ! helm template "${HELM_ARGS[@]}" > "${RAW_TMP}" 2>"${HELM_ERR_FILE}"; then
     echo ">> Failed helm template for ${CHART}" >&2
     if [ -s "${HELM_ERR_FILE}" ]; then
       cat "${HELM_ERR_FILE}" >&2
     fi
-    rm -f "${OUT_FILE}" "${HELM_ERR_FILE}"
+    rm -f "${RAW_TMP}" "${OUT_FILE}" "${HELM_ERR_FILE}"
     return 1
   fi
   rm -f "${HELM_ERR_FILE}"
+
+  awk '
+    /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
+    /^---$/ { blank = ""; print; next }
+    { if (blank != "") { printf "%s", blank; blank = "" } print }
+  ' "${RAW_TMP}" > "${OUT_FILE}"
+  rm -f "${RAW_TMP}"
 
   if [ "${OUT_IS_TEMP}" = false ]; then
     echo ">> Rendered manifests saved to ${OUT_FILE}"

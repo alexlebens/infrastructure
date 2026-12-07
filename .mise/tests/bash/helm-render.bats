@@ -112,6 +112,38 @@ exit 0
   assert_output "4"
 }
 
+@test "render_helm_chart: strips trailing blank lines before document separators to match Kargo" {
+  cat > "${HELM_FIXTURE}" <<'EOF'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second
+
+
+EOF
+  run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --output-file "${OUT_DIR}/demo/manifests.yaml"
+  assert_success
+  run cat "${OUT_DIR}/demo/manifests.yaml"
+  assert_output "---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: second"
+}
+
 @test "render_helm_chart: helm template failure returns non-zero and removes output file" {
   HELM_FAIL=1 run render_helm_chart --chart demo --chart-path "${CHART_DIR}" --output-file "${OUT_DIR}/manifests.yaml"
   assert_failure
