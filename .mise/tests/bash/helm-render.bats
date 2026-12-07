@@ -74,11 +74,11 @@ exit 0
   assert_output --partial "Unknown argument to render_helm_chart: --bogus"
 }
 
-@test "render_helm_chart: passes namespace, values and api-versions to helm template" {
-  run render_helm_chart --chart stack --chart-path "${CHART_DIR}" --api-versions "a/v1,b/v2"
+@test "render_helm_chart: passes namespace, values, kube-version and api-versions to helm template" {
+  run render_helm_chart --chart stack --chart-path "${CHART_DIR}" --kube-version "v1.33.0" --api-versions "a/v1,b/v2"
   assert_success
   run cat "${HELM_LOG}"
-  assert_output "template stack ${CHART_DIR} -f ${CHART_DIR}/values.yaml --include-crds --namespace argocd --api-versions a/v1,b/v2"
+  assert_output "template stack ${CHART_DIR} -f ${CHART_DIR}/values.yaml --include-crds --namespace argocd --kube-version v1.33.0 --api-versions a/v1,b/v2"
 }
 
 @test "render_helm_chart: omits -f when chart has no values.yaml" {

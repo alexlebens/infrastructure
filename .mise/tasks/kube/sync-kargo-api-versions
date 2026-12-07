@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sync live cluster Kubernetes version and API versions into Kargo values.yaml"
+#MISE description="Sync live cluster Kubernetes version and API versions into clusters/<cluster>/api-versions.yaml"
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: mise run kube:sync-kargo-api-versions [--cluster <cluster>]"
-      echo "Syncs live cluster Kubernetes version and API versions into clusters/<cluster>/helm/kargo/values.yaml."
+      echo "Syncs live cluster Kubernetes version and API versions into clusters/<cluster>/api-versions.yaml."
       exit 0
       ;;
     *)
@@ -28,10 +28,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-VALUES_FILE="${REPO_ROOT}/clusters/${CLUSTER}/helm/kargo/values.yaml"
-if [ ! -f "${VALUES_FILE}" ]; then
-  log_fatal "Kargo values file not found: ${VALUES_FILE}"
-fi
+API_VERSIONS_FILE="${REPO_ROOT}/clusters/${CLUSTER}/api-versions.yaml"
+touch "${API_VERSIONS_FILE}"
 
 log_step "Fetching Kubernetes version and API versions from ${CLUSTER}..."
 KUBE_VERSION="$(kubectl version -o json | jq -r '.serverVersion.gitVersion')"
@@ -43,9 +41,23 @@ fi
 
 export KUBE_VERSION API_VERSIONS
 yq -i '
-  .gitops.kubeVersion = env(KUBE_VERSION) |
-  .gitops.apiVersions = (env(API_VERSIONS) | split(",") | map(select(. != "")) | sort | unique)
-' "${VALUES_FILE}"
+  .kubeVersion = env(KUBE_VERSION) |
+  .apiVersions = (env(API_VERSIONS) | split(",") | map(select(. != "")) | sort | unique)
+' "${API_VERSIONS_FILE}"
 
-API_COUNT="$(yq '.gitops.apiVersions | length' "${VALUES_FILE}")"
-log_success "Synced ${VALUES_FILE}: kubeVersion=${KUBE_VERSION}, apiVersions=${API_COUNT} entries."
+API_COUNT="$(yq '.apiVersions | length' "${API_VERSIONS_FILE}")"
+
+CHANGES_DETECTED="false"
+if [ -n "$(git -C "${REPO_ROOT}" status --porcelain -- "${API_VERSIONS_FILE}")" ]; then
+  CHANGES_DETECTED="true"
+fi
+
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  {
+    echo "changes-detected=${CHANGES_DETECTED}"
+    echo "kube-version=${KUBE_VERSION}"
+    echo "api-count=${API_COUNT}"
+  } >> "${GITHUB_OUTPUT}"
+fi
+
+log_success "Synced ${API_VERSIONS_FILE}: kubeVersion=${KUBE_VERSION}, apiVersions=${API_COUNT} entries (changes-detected=${CHANGES_DETECTED})."

@@ -11,6 +11,7 @@ MANIFEST_DIR="${MANIFEST_DIR:-${REPO_ROOT}}"
 RENDER_ALL="${RENDER_ALL:-false}"
 RENDER_DIR="${RENDER_DIR:-}"
 API_VERSIONS="${API_VERSIONS:-}"
+KUBE_VERSION="${KUBE_VERSION:-}"
 PARALLEL_JOBS="${PARALLEL_JOBS:-5}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
 SKIP_REPO_ADD=false
@@ -20,7 +21,7 @@ REMAINING_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
-      echo "Usage: mise run helm:render [chart...] [--cluster <cluster>] [--charts <charts>] [--render-dir <dirs>] [--main-dir <dir>] [--manifest-dir <dir>] [--render-all <true|false>] [--api-versions <versions>] [--parallel-jobs <n>] [--github-output <file>] [--skip-repo-add]"
+      echo "Usage: mise run helm:render [chart...] [--cluster <cluster>] [--charts <charts>] [--render-dir <dirs>] [--main-dir <dir>] [--manifest-dir <dir>] [--render-all <true|false>] [--api-versions <versions>] [--kube-version <ver>] [--parallel-jobs <n>] [--github-output <file>] [--skip-repo-add]"
       echo "Renders Helm templates into manifests.yaml in clusters/<cluster>/manifests/<chart>/."
       exit 0
       ;;
@@ -40,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --api-versions)
       API_VERSIONS="$2"
+      shift 2
+      ;;
+    --kube-version)
+      KUBE_VERSION="$2"
       shift 2
       ;;
     --parallel-jobs)
@@ -73,6 +78,16 @@ if [ -d "${REPO_ROOT}" ]; then
 fi
 if [ -d "${MANIFEST_DIR}" ]; then
   MANIFEST_DIR="$(cd "${MANIFEST_DIR}" && pwd)"
+fi
+
+API_VERSIONS_FILE="${REPO_ROOT}/clusters/${CLUSTER}/api-versions.yaml"
+if [ -f "${API_VERSIONS_FILE}" ] && command -v yq >/dev/null 2>&1; then
+  if [ -z "${KUBE_VERSION}" ]; then
+    KUBE_VERSION="$(yq -r '.kubeVersion // ""' "${API_VERSIONS_FILE}")"
+  fi
+  if [ -z "${API_VERSIONS}" ]; then
+    API_VERSIONS="$(yq -r '(.apiVersions // []) | join(",")' "${API_VERSIONS_FILE}")"
+  fi
 fi
 
 if [ "${RENDER_ALL}" = "true" ]; then
@@ -139,6 +154,9 @@ render_chart_target() {
   mkdir -p "${OUTPUT_FOLDER}"
 
   local RENDER_ARGS=(--chart "${C}" --chart-path "${CHART_PATH}" --output-file "${OUTPUT_FOLDER}manifests.yaml" --build-deps)
+  if [ -n "${KUBE_VERSION}" ]; then
+    RENDER_ARGS+=(--kube-version "${KUBE_VERSION}")
+  fi
   if [ -n "${API_VERSIONS}" ]; then
     RENDER_ARGS+=(--api-versions "${API_VERSIONS}")
   fi
@@ -158,7 +176,7 @@ render_chart_target() {
 }
 
 export -f render_chart_target render_helm_chart resolve_namespace
-export HELM_DIR MANIFEST_DIR CLUSTER API_VERSIONS FAIL_DIR
+export HELM_DIR MANIFEST_DIR CLUSTER API_VERSIONS KUBE_VERSION FAIL_DIR
 
 CHART_COUNT=${#CHARTS[@]}
 

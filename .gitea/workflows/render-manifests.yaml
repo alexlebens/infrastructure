@@ -82,41 +82,24 @@ jobs:
           restore-keys: |
             helm-cache-${{ env.HELM_CACHE_VERSION }}-${{ runner.os }}-
 
-      - name: Configure Kubeconfig
-        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
-        if: steps.check-dir-changes.outputs.changes-detected == 'true'
-        with:
-          method: kubeconfig
-          kubeconfig: ${{ secrets.KUBECONFIG }}
-
-      - name: Get Cluster Fingerprint
-        id: cluster-fingerprint
-        if: steps.check-dir-changes.outputs.changes-detected == 'true'
-        run: mise run kube:api-versions --fingerprint
-
-      - name: Cache Cluster API Versions
-        id: cache-api-versions
-        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
-        if: steps.check-dir-changes.outputs.changes-detected == 'true'
-        with:
-          path: ~/.cache/k8s-api-versions
-          key: ${{ runner.os }}-k8s-api-versions-${{ steps.cluster-fingerprint.outputs.fingerprint }}
-
-      - name: Get Cluster API Versions
-        id: get-api-versions
-        if: steps.check-dir-changes.outputs.changes-detected == 'true'
-        run: mise run kube:api-versions --cache-file ~/.cache/k8s-api-versions/api-versions.txt
-
       - name: Cache CRD Schemas
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
         id: cache-schemas
         if: steps.check-dir-changes.outputs.changes-detected == 'true'
         with:
           path: ~/.schemas
-          key: ${{ runner.os }}-crd-schemas-v2-${{ steps.cluster-fingerprint.outputs.fingerprint }}
+          key: ${{ runner.os }}-crd-schemas-v3-${{ hashFiles('infrastructure/clusters/cl01tl/api-versions.yaml') }}
           restore-keys: |
+            ${{ runner.os }}-crd-schemas-v3-
             ${{ runner.os }}-crd-schemas-v2-
-            ${{ runner.os }}-crd-schemas-v1-
+
+      - name: Configure Kubeconfig
+        if:
+          steps.check-dir-changes.outputs.changes-detected == 'true' && steps.cache-schemas.outputs.cache-hit != 'true'
+        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
+        with:
+          method: kubeconfig
+          kubeconfig: ${{ secrets.KUBECONFIG }}
 
       - name: Generate CRD Schemas
         if:
@@ -145,7 +128,6 @@ jobs:
           CLUSTER: ${{ env.CLUSTER }}
           RENDER_ALL: ${{ steps.mode.outputs.render-all }}
           RENDER_DIR: ${{ steps.check-dir-changes.outputs.render-dir-csv }}
-          API_VERSIONS: ${{ steps.get-api-versions.outputs.api-versions }}
           PARALLEL_JOBS: "5"
         run: mise run helm:render
 
