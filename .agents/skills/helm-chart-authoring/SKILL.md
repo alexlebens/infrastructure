@@ -89,4 +89,5 @@ repository:
 - **Location**: `../docs/docs/Applications/cl01tl/<app-name>.md` (or `docs/docs/...` if opened from parent workspace
   root).
 - **Rule & Skill**: Follow `docs/.agents/rules/docs-core.md` and the `docs-authoring` skill (run
-  `mise run -C ../docs sync:docs <app-name>` or `mrd sync:docs <app-name>`).
+  `mise -C ../docs run sync:docs <app-name>` when `infrastructure-manifests/` is available, or
+  `mise -C ../docs run sync:schedules` for schedule updates).
