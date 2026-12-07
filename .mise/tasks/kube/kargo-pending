@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#MISE description="List or promote Kargo stages with unpromoted Freight"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/log.sh
+source "${REPO_ROOT}/.mise/lib/log.sh"
+
+PROJECT="${PROJECT:-cl01tl}"
+SHOW_ALL=false
+DO_PROMOTE=false
+TARGET_STAGES=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project)
+      PROJECT="$2"
+      shift 2
+      ;;
+    --all)
+      SHOW_ALL=true
+      shift
+      ;;
+    --promote)
+      DO_PROMOTE=true
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: mise run kube:kargo-pending [--project <project>] [--all] [--promote] [stage...]"
+      echo "Lists Kargo stages with unpromoted Freight (manual-approval stages by default) and optionally promotes them."
+      exit 0
+      ;;
+    -*)
+      log_fatal "Unknown argument: $1"
+      ;;
+    *)
+      TARGET_STAGES+=("$1")
+      shift
+      ;;
+  esac
+done
+
+DATA_JSON="$(kubectl -n "${PROJECT}" get stages,freights -o json)"
+
+STAGES_FILTER=""
+if [ ${#TARGET_STAGES[@]} -gt 0 ]; then
+  STAGES_FILTER="$(printf '%s\n' "${TARGET_STAGES[@]}")"
+fi
+
+PENDING_ROWS="$(
+  jq -r \
+    --arg show_all "${SHOW_ALL}" \
+    --arg stages_filter "${STAGES_FILTER}" '
+    ($stages_filter | split("\n") | map(select(. != ""))) as $only |
+    ([.items[] | select(.kind == "Freight")]
+      | group_by(.origin.name)
+      | map({
+          key: .[0].origin.name,
+          value: (sort_by(.metadata.creationTimestamp) | last)
+        })
+      | from_entries) as $latest |
+    .items[]
+    | select(.kind == "Stage")
+    | select($show_all == "true" or .metadata.labels["homelab.alexlebens.dev/auto-promote"] == "false")
+    | .metadata.name as $stage
+    | select(($only | length) == 0 or ($only | index($stage) != null))
+    | (.status.freightHistory[0].items["Warehouse/\($stage)"].name // "") as $current
+    | ($latest[$stage] // null) as $want
+    | select($want != null and $current != $want.metadata.name)
+    | ($want.commits[0].id // "") as $sha
+    | (($want.commits[0].message // "") | split("\n")[0] | .[0:60]) as $msg
+    | [
+        $stage,
+        (if $current == "" then "none" else $current[0:7] end),
+        $want.metadata.name[0:7],
+        ($want.alias // "-"),
+        (if $sha == "" then "-" else $sha[0:7] end),
+        (if $msg == "" then "-" else $msg end),
+        $want.metadata.name
+      ]
+    | @tsv
+  ' <<< "${DATA_JSON}" | sort -t $'\t' -k1,1
+)"
+
+if [ -z "${PENDING_ROWS}" ]; then
+  log_success "No stages have pending Freight to promote in project '${PROJECT}'."
+  exit 0
+fi
+
+{
+  printf "STAGE\tCURRENT\tLATEST\tALIAS\tCOMMIT\tMESSAGE\n"
+  awk -F $'\t' 'BEGIN { OFS="\t" } { print $1, $2, $3, $4, $5, $6 }' <<< "${PENDING_ROWS}"
+} | column -t -s $'\t'
+
+COUNT="$(wc -l <<< "${PENDING_ROWS}" | tr -d ' ')"
+echo ""
+log_info "${COUNT} stage(s) have pending Freight in project '${PROJECT}'."
+
+if [ "${DO_PROMOTE}" = true ]; then
+  echo ""
+  log_step "Promoting ${COUNT} stage(s) in project '${PROJECT}'..."
+  while IFS=$'\t' read -r stage _cur _lat alias _sha _msg freight_name; do
+    if command -v kargo >/dev/null 2>&1; then
+      kargo promote --project "${PROJECT}" --stage "${stage}" --freight "${freight_name}"
+    else
+      kubectl -n "${PROJECT}" create -f - >/dev/null <<EOF
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Promotion
+metadata:
+  generateName: ${stage}.
+  namespace: ${PROJECT}
+spec:
+  stage: ${stage}
+  freight: ${freight_name}
+EOF
+    fi
+    log_success "Promoted ${stage} -> ${freight_name:0:7} (${alias})"
+  done <<< "${PENDING_ROWS}"
+fi

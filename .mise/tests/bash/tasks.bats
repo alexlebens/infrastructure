@@ -120,6 +120,12 @@ setup() {
   assert_output --partial "Usage: mise run gitea:release-models"
 }
 
+@test "kube:kargo-pending: --help prints usage" {
+  run "${MISE_TASKS_DIR}/kube/kargo-pending" --help
+  assert_success
+  assert_output --partial "Usage: mise run kube:kargo-pending"
+}
+
 @test "check:docker: positional dir overrides COMPOSE env var and rejects extra positional args" {
   local compose_dir="${BATS_TEST_TMPDIR}/compose"
   local docker_log="${BATS_TEST_TMPDIR}/docker.log"
