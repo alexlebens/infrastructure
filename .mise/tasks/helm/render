@@ -75,28 +75,13 @@ if [ -d "${MANIFEST_DIR}" ]; then
   MANIFEST_DIR="$(cd "${MANIFEST_DIR}" && pwd)"
 fi
 
-KARGO_APPS=""
-KARGO_VALUES="${HELM_DIR}/kargo/values.yaml"
-if [ "${RENDER_ALL}" = "true" ] && [ -f "${KARGO_VALUES}" ] && command -v yq >/dev/null 2>&1; then
-  KARGO_APPS=$(yq -r '(.gitops.apps // [])[].name' "${KARGO_VALUES}" 2>/dev/null || true)
-fi
-
 if [ "${RENDER_ALL}" = "true" ]; then
   CHARTS=()
-  SKIPPED_KARGO=()
   for path in "${HELM_DIR}"/*; do
     if [ -d "${path}" ] && [ -f "${path}/Chart.yaml" ]; then
-      CHART_NAME="$(basename "${path}")"
-      if [ -n "${KARGO_APPS}" ] && grep -qxF "${CHART_NAME}" <<< "${KARGO_APPS}"; then
-        SKIPPED_KARGO+=("${CHART_NAME}")
-        continue
-      fi
-      CHARTS+=("${CHART_NAME}")
+      CHARTS+=("$(basename "${path}")")
     fi
   done
-  if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
-    log_info "Skipping Kargo-managed chart(s) during full render: ${SKIPPED_KARGO[*]}"
-  fi
 fi
 
 if [ ${#CHARTS[@]} -eq 0 ]; then
@@ -112,22 +97,19 @@ fi
 # Clean output manifest directories
 log_step "Cleaning target manifest directories in ${MANIFEST_DIR}/clusters/${CLUSTER}/manifests"
 if [[ "${RENDER_ALL}" == "true" ]]; then
-  log_info "Full render detected: clearing non-Kargo manifests for cluster ${CLUSTER} ..."
+  log_info "Full render detected: clearing manifests for cluster ${CLUSTER} ..."
   if [ -d "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests" ]; then
-    for dir in "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests"/*; do
-      [ -e "${dir}" ] || continue
-      DIR_NAME="$(basename "${dir}")"
-      if [ -n "${KARGO_APPS}" ] && grep -qxF "${DIR_NAME}" <<< "${KARGO_APPS}"; then
-        continue
-      fi
-      rm -rf "${dir}"
-    done
+    rm -rf "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests"/*
   fi
 else
   for C in "${CHARTS[@]}"; do
     CHART_OUTPUT="${MANIFEST_DIR}/clusters/${CLUSTER}/manifests/${C}"
     if [ -d "${CHART_OUTPUT}" ]; then
-      rm -rf "${CHART_OUTPUT:?}"/*
+      if [ ! -f "${HELM_DIR}/${C}/Chart.yaml" ]; then
+        rm -rf "${CHART_OUTPUT}"
+      else
+        rm -rf "${CHART_OUTPUT:?}"/*
+      fi
     fi
   done
 fi
