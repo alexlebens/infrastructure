@@ -1,0 +1,97 @@
+name: sync-kargo-api-versions
+
+concurrency:
+  group: sync-kargo-api-versions
+  cancel-in-progress: false
+
+on:
+  schedule:
+    - cron: "0 15 * * *"
+
+  workflow_dispatch:
+
+env:
+  CLUSTER: "cl01tl"
+  BRANCH_NAME: "auto/sync-kargo-api-versions"
+
+jobs:
+  sync-kargo-api-versions:
+    runs-on: ubuntu-runner
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Tools (mise)
+        run: mise install
+
+      - name: Configure Kubeconfig
+        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
+        with:
+          method: kubeconfig
+          kubeconfig: ${{ secrets.KUBECONFIG }}
+
+      - name: Sync Kargo API Versions
+        id: sync
+        run: mise run kube:sync-kargo-api-versions --cluster "${CLUSTER}"
+
+      - name: Git Sync & Gitea Pull Request
+        id: gitea-pr
+        if: steps.sync.outputs.changes-detected == 'true'
+        env:
+          WORK_DIR: "."
+          ADD_PATH: "clusters/${{ env.CLUSTER }}/helm/kargo/values.yaml"
+          BASE_BRANCH: "main"
+          HEAD_BRANCH: ${{ env.BRANCH_NAME }}
+          FORCE_PUSH: "true"
+          COMMIT_MSG: "chore(kargo): sync cluster kubeVersion and apiVersions"
+          TITLE: "chore(kargo): sync cluster kubeVersion and apiVersions"
+          BODY: |
+            This PR synchronizes `gitops.kubeVersion` and `gitops.apiVersions` in `clusters/${{ env.CLUSTER }}/helm/kargo/values.yaml` with the live cluster API discovery output.
+
+            ### Details
+            - **Kubernetes Version**: `${{ steps.sync.outputs.kube-version }}`
+            - **API Version Entries**: `${{ steps.sync.outputs.api-count }}`
+          ASSIGNEE: "alexlebens"
+          GITEA_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GITEA_URL: ${{ gitea.server_url }}
+          REPOSITORY: ${{ gitea.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: mise run gitea:pr
+
+      - name: ntfy PR Created/Updated
+        uses: niniyas/ntfy-action@96acac57fdc91d4c4f50b78486c1ed6f03f9f61c # master
+        if:
+          steps.gitea-pr.outputs.pull-request-operation == 'created' || steps.gitea-pr.outputs.pull-request-operation ==
+          'updated'
+        with:
+          url: "${{ secrets.NTFY_URL }}"
+          topic: "${{ vars.NTFY_TOPIC }}"
+          title: "🟢 PR: Kargo API Versions Synced"
+          priority: 3
+          headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
+          tags: action,successfully,completed
+          details:
+            "Synced Kargo kubeVersion (${{ steps.sync.outputs.kube-version }}) and ${{ steps.sync.outputs.api-count }}
+            apiVersions."
+          icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
+          actions:
+            '[{"action": "view", "label": "View PR", "url": "${{ steps.gitea-pr.outputs.pull-request-url }}", "clear":
+            true}]'
+
+      - name: ntfy Failure
+        uses: niniyas/ntfy-action@96acac57fdc91d4c4f50b78486c1ed6f03f9f61c # master
+        if: failure()
+        with:
+          url: "${{ secrets.NTFY_URL }}"
+          topic: "${{ vars.NTFY_TOPIC }}"
+          title: "🚨 Kargo API Sync Failure"
+          priority: 4
+          headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
+          tags: action,failed
+          details: "Workflow sync-kargo-api-versions failed during execution."
+          icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
