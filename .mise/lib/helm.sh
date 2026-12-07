@@ -124,7 +124,7 @@ resolve_namespace() {
 
 render_helm_chart() {
   local CHART="" CHART_PATH="" OUTPUT_FILE=""
-  local API_VERSIONS="" BUILD_DEPS=false
+  local API_VERSIONS="" KUBE_VERSION="" BUILD_DEPS=false
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -132,6 +132,7 @@ render_helm_chart() {
       --chart-path) CHART_PATH="$2"; shift 2 ;;
       --output-file|--raw-output-file) OUTPUT_FILE="$2"; shift 2 ;;
       --api-versions) API_VERSIONS="$2"; shift 2 ;;
+      --kube-version) KUBE_VERSION="$2"; shift 2 ;;
       --build-deps) BUILD_DEPS=true; shift ;;
       *) echo "Unknown argument to render_helm_chart: $1" >&2; return 1 ;;
     esac
@@ -154,6 +155,9 @@ render_helm_chart() {
 
   # Build helm template args
   local HELM_ARGS=("${CHART}" "${CHART_PATH}" "${VALUES_ARGS[@]}" --include-crds --namespace "${NAMESPACE}")
+  if [ -n "${KUBE_VERSION}" ]; then
+    HELM_ARGS+=(--kube-version "${KUBE_VERSION}")
+  fi
   if [ -n "${API_VERSIONS}" ]; then
     HELM_ARGS+=(--api-versions "${API_VERSIONS}")
   fi

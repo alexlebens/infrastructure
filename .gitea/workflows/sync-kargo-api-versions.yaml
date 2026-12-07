@@ -8,6 +8,14 @@ on:
   schedule:
     - cron: "0 15 * * *"
 
+  pull_request:
+    branches:
+      - "main"
+    paths:
+      - "clusters/cl01tl/helm/**"
+    types:
+      - "closed"
+
   workflow_dispatch:
 
 env:
@@ -17,16 +25,61 @@ env:
 jobs:
   sync-kargo-api-versions:
     runs-on: ubuntu-runner
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name ==
+      'pull_request' && github.event.pull_request.merged == true)
     steps:
-      - name: Checkout
+      - name: Checkout Main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 2
+
+      - name: Checkout Manifests (CRD Check)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: manifests
+          path: ../infrastructure-manifests
           fetch-depth: 1
+          filter: blob:none
+
+      - name: Detect CRD Chart Changes
+        id: detect
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "should-sync=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          CHANGED_CHARTS=$(git diff --name-only "HEAD^..HEAD" -- "clusters/${CLUSTER}/helm/" | awk -F/ '{print $4}' | sort -u || true)
+          for C in ${CHANGED_CHARTS}; do
+            MANIFEST_DIR="../infrastructure-manifests/clusters/${CLUSTER}/manifests/${C}"
+            if [ ! -d "${MANIFEST_DIR}" ]; then
+              echo ">> New chart '${C}' detected; will sync API versions after deployment."
+              echo "should-sync=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            if grep -rqE '^kind:[[:space:]]*CustomResourceDefinition$' "${MANIFEST_DIR}"; then
+              echo ">> Chart '${C}' defines CustomResourceDefinitions; will sync API versions."
+              echo "should-sync=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          done
+
+          echo ">> No new charts or CRD-owning charts modified; skipping sync."
+          echo "should-sync=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Wait for Kargo/ArgoCD CRD Sync
+        if: github.event_name == 'pull_request' && steps.detect.outputs.should-sync == 'true'
+        run: sleep 90
 
       - name: Setup Tools (mise)
+        if: steps.detect.outputs.should-sync == 'true'
         run: mise install
 
       - name: Configure Kubeconfig
+        if: steps.detect.outputs.should-sync == 'true'
         uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
         with:
           method: kubeconfig
@@ -34,23 +87,25 @@ jobs:
 
       - name: Sync Kargo API Versions
         id: sync
+        if: steps.detect.outputs.should-sync == 'true'
         run: mise run kube:sync-kargo-api-versions --cluster "${CLUSTER}"
 
       - name: Git Sync & Gitea Pull Request
         id: gitea-pr
-        if: steps.sync.outputs.changes-detected == 'true'
+        if: steps.detect.outputs.should-sync == 'true' && steps.sync.outputs.changes-detected == 'true'
         env:
           WORK_DIR: "."
-          ADD_PATH: "clusters/${{ env.CLUSTER }}/helm/kargo/values.yaml"
+          ADD_PATH: "clusters/${{ env.CLUSTER }}/api-versions.yaml"
           BASE_BRANCH: "main"
           HEAD_BRANCH: ${{ env.BRANCH_NAME }}
           FORCE_PUSH: "true"
-          COMMIT_MSG: "chore(kargo): sync cluster kubeVersion and apiVersions"
-          TITLE: "chore(kargo): sync cluster kubeVersion and apiVersions"
+          COMMIT_MSG: "chore(cl01tl): sync cluster kubeVersion and apiVersions"
+          TITLE: "chore(cl01tl): sync cluster kubeVersion and apiVersions"
           BODY: |
-            This PR synchronizes `gitops.kubeVersion` and `gitops.apiVersions` in `clusters/${{ env.CLUSTER }}/helm/kargo/values.yaml` with the live cluster API discovery output.
+            This PR synchronizes `kubeVersion` and `apiVersions` in `clusters/${{ env.CLUSTER }}/api-versions.yaml` with the live cluster API discovery output.
 
             ### Details
+            - **Trigger**: `${{ github.event_name }}`
             - **Kubernetes Version**: `${{ steps.sync.outputs.kube-version }}`
             - **API Version Entries**: `${{ steps.sync.outputs.api-count }}`
           ASSIGNEE: "alexlebens"
@@ -71,12 +126,12 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🟢 PR: Kargo API Versions Synced"
+          title: "🟢 PR: Cluster API Versions Synced"
           priority: 3
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,successfully,completed
           details:
-            "Synced Kargo kubeVersion (${{ steps.sync.outputs.kube-version }}) and ${{ steps.sync.outputs.api-count }}
+            "Synced kubeVersion (${{ steps.sync.outputs.kube-version }}) and ${{ steps.sync.outputs.api-count }}
             apiVersions."
           icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
           actions:
@@ -89,7 +144,7 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🚨 Kargo API Sync Failure"
+          title: "🚨 Cluster API Sync Failure"
           priority: 4
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,failed
