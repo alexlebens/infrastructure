@@ -1,0 +1,360 @@
+---
+# Source: bentopdf/charts/bentopdf/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bentopdf
+  labels:
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: bentopdf
+    helm.sh/chart: bentopdf-5.3.0
+  namespace: bentopdf
+---
+# Source: bentopdf/charts/bentopdf/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: bentopdf
+  labels:
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: bentopdf
+    app.kubernetes.io/service: bentopdf
+    helm.sh/chart: bentopdf-5.3.0
+  namespace: bentopdf
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+      name: http
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: oauth
+    - port: 44180
+      targetPort: 44180
+      protocol: TCP
+      name: oauth-metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/name: bentopdf
+---
+# Source: bentopdf/charts/bentopdf/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bentopdf
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: bentopdf
+    helm.sh/chart: bentopdf-5.3.0
+  namespace: bentopdf
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: bentopdf
+      app.kubernetes.io/name: bentopdf
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: bentopdf
+        app.kubernetes.io/name: bentopdf
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: bentopdf
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          image: bentopdf/bentopdf:latest@sha256:4eb4ec8f5030faf87c29a73d3d5a2781f28a597cf440c3ab111eb96aee550871
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /var/cache/nginx
+            name: nginx-cache
+          - mountPath: /var/run
+            name: nginx-run
+          - mountPath: /etc/nginx/tmp
+            name: nginx-tmp
+          - mountPath: /tmp
+            name: tmp
+        - env:
+          - name: OAUTH2_PROXY_HTTP_ADDRESS
+            value: 0.0.0.0:4180
+          - name: OAUTH2_PROXY_METRICS_ADDRESS
+            value: 0.0.0.0:44180
+          - name: OAUTH2_PROXY_UPSTREAMS
+            value: http://localhost:8080
+          - name: OAUTH2_PROXY_PROVIDER
+            value: oidc
+          - name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD
+            value: S256
+          - name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON
+            value: "true"
+          - name: OAUTH2_PROXY_EMAIL_DOMAINS
+            value: '*'
+          envFrom:
+          - secretRef:
+              name: bentopdf-oauth-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+          name: oauth
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 4180
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: nginx-cache
+        - emptyDir: {}
+          name: nginx-run
+        - emptyDir: {}
+          name: nginx-tmp
+        - emptyDir: {}
+          name: tmp
+---
+# Source: bentopdf/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bentopdf-oauth-proxy
+  namespace: bentopdf
+  labels:
+    app.kubernetes.io/name: bentopdf-oauth-proxy
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/part-of: bentopdf
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: OAUTH2_PROXY_CLIENT_ID
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/bentopdf
+        property: clientId
+    - secretKey: OAUTH2_PROXY_CLIENT_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/bentopdf
+        property: clientSecret
+    - secretKey: OAUTH2_PROXY_COOKIE_SECRET
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/bentopdf
+        property: cookie
+    - secretKey: OAUTH2_PROXY_OIDC_ISSUER_URL
+      remoteRef:
+        key: /cl01tl/pocket-id/config
+        property: issuer-url
+---
+# Source: bentopdf/charts/bentopdf/templates/common.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: bentopdf
+  labels:
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: bentopdf
+    helm.sh/chart: bentopdf-5.3.0
+  annotations:
+    gethomepage.dev/description: BentoPDF
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/group: Tools
+    gethomepage.dev/href: https://bentopdf.alexlebens.dev/#tools-header
+    gethomepage.dev/icon: sh-bentopdf.webp
+    gethomepage.dev/name: PDF Tools
+    gethomepage.dev/pod-selector: ""
+    gethomepage.dev/siteMonitor: http://bentopdf.bentopdf:80
+    gethomepage.dev/weight: "250"
+  namespace: bentopdf
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: "traefik"
+  hostnames:
+    - "bentopdf.alexlebens.dev"
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: bentopdf
+          namespace: bentopdf
+          port: 4180
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+# Source: bentopdf/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+  labels:
+    app.kubernetes.io/name: bentopdf
+    helm.sh/chart: pocket-id-client-0.5.3
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/part-of: bentopdf
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "BentoPDF"
+  launchUrl: https://bentopdf.alexlebens.dev
+  description: "A privacy first PDF toolkit."
+  callbackUrls:
+    - https://bentopdf.alexlebens.dev/oauth2/callback
+  pkceEnabled: true
+  skipConsent: true
+  allowedUserGroups:
+    - name: user
+      namespace: pocket-id-operator
+  clientID: 42E8BB2A-F67C-4AA5-8A4C-D8317AEE10AE
+  clientSecretRef:
+    name: bentopdf-oauth-proxy
+    key: OAUTH2_PROXY_CLIENT_SECRET
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/bentopdf.webp
+---
+# Source: bentopdf/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-bentopdf-http-2xx
+  namespace: bentopdf
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-bentopdf-http-2xx
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/part-of: bentopdf
+spec:
+  prober:
+    url: blackbox.blackbox.svc.cluster.local:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - http://bentopdf.bentopdf:80
+---
+# Source: bentopdf/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-bentopdf-http-2xx
+  namespace: bentopdf
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-bentopdf-http-2xx
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/part-of: bentopdf
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://bentopdf.alexlebens.dev
+---
+# Source: bentopdf/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-bentopdf-http-2xx
+  namespace: bentopdf
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-bentopdf-http-2xx
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/part-of: bentopdf
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://bentopdf.alexlebens.dev
+---
+# Source: bentopdf/charts/bentopdf/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: bentopdf
+  labels:
+    app.kubernetes.io/instance: bentopdf
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: bentopdf
+    helm.sh/chart: bentopdf-5.3.0
+  namespace: bentopdf
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - bentopdf
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: bentopdf
+      app.kubernetes.io/name: bentopdf
+      app.kubernetes.io/instance: bentopdf
+  endpoints:
+    - port: oauth-metrics
