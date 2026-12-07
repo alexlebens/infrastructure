@@ -1,0 +1,888 @@
+---
+# Source: web-assets/charts/s3-bucket/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-assets-backup-scripts
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-backup-scripts
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+data:
+  backup.sh: |-
+    #!/usr/bin/env bash
+    set -eo pipefail
+    
+    send_ntfy() {
+      title="$1"
+      priority="$2"
+      message="$3"
+    
+      if [ "${NTFY_ENABLED}" != "true" ] || [ -z "${NTFY_URL:-}" ]; then
+        return 0
+      fi
+    
+      if [ -n "${NTFY_TOKEN-}" ]; then
+        wget -qO- --header "Authorization: Bearer ${NTFY_TOKEN}" --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      else
+        wget -qO- --header "Title: ${title}" --header "Priority: ${priority}" --post-data "${message}" "${NTFY_URL}"
+      fi
+    }
+    
+    # --- ${MODE} Phase ---
+    INCLUDE_FROM_FLAG=""
+    if [ "${BACKUP_LATEST_ONLY:-false}" = "true" ]; then
+      rclone lsf "src:${SRC_BUCKET}" \
+        --s3-no-check-bucket \
+        --recursive \
+        --files-only \
+        --include "**/base/*/backup.info" \
+        > /tmp/rclone-base-backups.txt
+    
+      sort /tmp/rclone-base-backups.txt | awk -F'/base/' 'NF==2 {
+        split($2, parts, "/");
+        latest[$1] = parts[1];
+      } END {
+        for (p in latest) {
+          print p "/base/" latest[p] "/**";
+        }
+      }' > /tmp/rclone-latest-includes.txt
+    
+      INCLUDE_FROM_FLAG="--include-from=/tmp/rclone-latest-includes.txt"
+    fi
+    
+    set +e
+    # shellcheck disable=SC2086
+    rclone ${MODE} \
+      "src:${SRC_BUCKET}" \
+      "dest:${DEST_BUCKET}" \
+      --s3-no-check-bucket \
+      ${RCLONE_EXCLUDE_FLAGS} \
+      ${BACKUP_MAX_AGE:+--max-age "${BACKUP_MAX_AGE}"} \
+      ${INCLUDE_FROM_FLAG} \
+      --verbose 2>&1 | tee /tmp/rclone-sync.log
+    sync_res=$?
+    set -e
+    
+    if [ "${NTFY_ENABLED}" = "true" ]; then
+      STATS=$(grep "Transferred:" /tmp/rclone-sync.log | tail -n 2 || true)
+      DATA_TRANS=$(echo "${STATS}" | head -n 1 | sed 's/.*Transferred:[ \t]*//')
+      if [ -z "${DATA_TRANS}" ]; then DATA_TRANS="Unknown"; fi
+    
+      if [ ${sync_res} -eq 0 ]; then
+        send_ntfy "✅ ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} transferred: ${DATA_TRANS}"
+      else
+        send_ntfy "🚨 ${JOB_TYPE_TITLE}Backup - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, transferred: ${DATA_TRANS}"
+        exit ${sync_res}
+      fi
+    else
+      if [ ${sync_res} -ne 0 ]; then exit ${sync_res}; fi
+    fi
+    
+    if [ "${PRUNE_ENABLED}" = "true" ]; then
+      # --- Prune Phase ---
+      set +e
+      rclone delete \
+        "dest:${DEST_BUCKET}" \
+        --min-age "${PRUNE_AGE}" \
+        --verbose 2>&1 | tee /tmp/rclone-prune.log
+      prune_res=$?
+      set -e
+    
+      if [ "${NTFY_ENABLED}" = "true" ]; then
+        STATS=$(grep "Deleted:" /tmp/rclone-prune.log | tail -n 1 || true)
+        # shellcheck disable=SC2001
+        FILES_PRUNED=$(echo "${STATS}" | sed 's/.*Deleted:[ \t]*//')
+        if [ -z "${FILES_PRUNED}" ]; then
+          DELETED_COUNT=$(grep -c ": Deleted$" /tmp/rclone-prune.log || true)
+          FILES_PRUNED="${DELETED_COUNT} files"
+        fi
+    
+        if [ ${prune_res} -eq 0 ]; then
+          send_ntfy "✅ Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "3" "Job for ${BACKUP_NAME} pruned: ${FILES_PRUNED}"
+        else
+          send_ntfy "🚨 Prune - ${SRC_BUCKET} - ${BACKUP_NAME}" "4" "Job for ${BACKUP_NAME} failed, pruned: ${FILES_PRUNED}"
+        fi
+      fi
+    
+      exit ${prune_res}
+    fi
+---
+# Source: web-assets/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: web-assets-backup-a
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 3 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: web-assets-backup-a
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: web-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "web-assets"
+                - name: DEST_BUCKET
+                  value: "web-assets"
+                - name: BACKUP_NAME
+                  value: "a"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-a
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-a
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-a
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-a
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-a
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-token
+---
+# Source: web-assets/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: web-assets-backup-c
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 4 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: web-assets-backup-c
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: web-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "web-assets"
+                - name: DEST_BUCKET
+                  value: "web-assets"
+                - name: BACKUP_NAME
+                  value: "c"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-c
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-c
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-c
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-c
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-c
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-token
+---
+# Source: web-assets/charts/s3-bucket/templates/cron-job.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: web-assets-backup-d
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  schedule: "0 2 * * *"
+  timeZone: "America/Chicago"
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      podReplacementPolicy: Failed
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: web-assets-backup-d
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: scripts
+              configMap:
+                name: web-assets-backup-scripts
+                defaultMode: 0755
+            - name: tmp
+              emptyDir: {}
+          containers:
+            - name: backup
+              image: "rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                  - ALL
+                readOnlyRootFilesystem: true
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts/backup.sh
+                  subPath: backup.sh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              command:
+                - /bin/sh
+                - /scripts/backup.sh
+              env:
+                - name: MODE
+                  value: "sync"
+                - name: SRC_BUCKET
+                  value: "web-assets"
+                - name: DEST_BUCKET
+                  value: "web-assets-770aef58c931fcf4"
+                - name: BACKUP_NAME
+                  value: "d"
+                - name: JOB_TYPE_TITLE
+                  value: ""
+                - name: RCLONE_EXCLUDE_FLAGS
+                  value: ""
+                - name: BACKUP_MAX_AGE
+                  value: ""
+                - name: BACKUP_LATEST_ONLY
+                  value: "false"
+                - name: NTFY_ENABLED
+                  value: "true"
+                - name: PRUNE_ENABLED
+                  value: "false"
+                - name: PRUNE_AGE
+                  value: "90d"
+                - name: RCLONE_CONFIG_SRC_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_SRC_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_SRC_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: endpoint
+                - name: RCLONE_CONFIG_SRC_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: region
+                - name: RCLONE_CONFIG_SRC_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: path-style
+                - name: RCLONE_CONFIG_SRC_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_TYPE
+                  value: "s3"
+                - name: RCLONE_CONFIG_DEST_PROVIDER
+                  value: "Other"
+                - name: RCLONE_CONFIG_DEST_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-d
+                      key: ENDPOINT
+                - name: RCLONE_CONFIG_DEST_FORCE_PATH_STYLE
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-d
+                      key: PATH_STYLE
+                - name: RCLONE_CONFIG_DEST_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-d
+                      key: AWS_ACCESS_KEY_ID
+                - name: RCLONE_CONFIG_DEST_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-d
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: RCLONE_CONFIG_DEST_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-d
+                      key: AWS_REGION
+                - name: NTFY_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-url
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: web-assets-secret-backup-ntfy
+                      key: ntfy-token
+---
+# Source: web-assets/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: web-assets-secret
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-secret
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        AWS_ACCESS_KEY_ID: "{{ .accessKeyId }}"
+        AWS_SECRET_ACCESS_KEY: "{{ .secretAccessKey }}"
+        AWS_REGION: "{{ .region }}"
+        ENDPOINT: "{{ .endpoint }}"
+        PATH_STYLE: "{{ .pathStyle }}"
+        access-key-id: "{{ .accessKeyId }}"
+        secret-access-key: "{{ .secretAccessKey }}"
+        region: "{{ .region }}"
+        endpoint: "{{ .endpoint }}"
+        path-style: "{{ .pathStyle }}"
+  data:
+    - secretKey: accessKeyId
+      remoteRef:
+        key: /s3/b/keys/web-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: secretAccessKey
+      remoteRef:
+        key: /s3/b/keys/web-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: region
+      remoteRef:
+        key: /s3/b/config
+        property: AWS_REGION
+    - secretKey: endpoint
+      remoteRef:
+        key: /s3/b/config
+        property: ENDPOINT
+    - secretKey: pathStyle
+      remoteRef:
+        key: /s3/b/config
+        property: PATH_STYLE
+---
+# Source: web-assets/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: web-assets-secret-backup-a
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-secret-backup-a
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/web-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/web-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/a/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/a/config
+        property: PATH_STYLE
+---
+# Source: web-assets/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: web-assets-secret-backup-c
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-secret-backup-c
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/c/keys/web-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/c/keys/web-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/c/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/c/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/c/config
+        property: PATH_STYLE
+---
+# Source: web-assets/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: web-assets-secret-backup-d
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-secret-backup-d
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/d/keys/web-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/d/keys/web-assets
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/d/config
+        property: AWS_REGION
+    - secretKey: ENDPOINT
+      remoteRef:
+        key: /s3/d/config
+        property: ENDPOINT
+    - secretKey: PATH_STYLE
+      remoteRef:
+        key: /s3/d/config
+        property: PATH_STYLE
+---
+# Source: web-assets/charts/s3-bucket/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: web-assets-secret-backup-ntfy
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-secret-backup-ntfy
+    helm.sh/chart: s3-bucket-1.0.0
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+    app.kubernetes.io/version: "v1.76.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      mergePolicy: Merge
+      engineVersion: v2
+      data:
+        ntfy-url: "{{ .url }}/{{ .topic }}"
+        ntfy-token: "{{ .token }}"
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /cl01tl/ntfy/config
+        property: internal-endpoint
+    - secretKey: topic
+      remoteRef:
+        key: /cl01tl/ntfy/topics
+        property: rclone
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/ntfy/users/cl01tl
+        property: token
+---
+# Source: web-assets/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web-assets-cluster-b
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: web-assets-cluster-b
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - "web-assets.alexlebens.dev"
+  rules:
+    - filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: Host
+                value: "web-assets.b.s3.alexlebens.dev"
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: cluster-b
+          namespace: garage-b
+          port: 3902
+          weight: 1
+---
+# Source: web-assets/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps08rp-web-assets-http-2xx
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: blackbox-ps08rp-web-assets-http-2xx
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+spec:
+  prober:
+    url: ps08rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://web-assets.alexlebens.dev/logo/logo.svg
+---
+# Source: web-assets/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-ps09rp-web-assets-http-2xx
+  namespace: web-assets
+  labels:
+    app.kubernetes.io/name: blackbox-ps09rp-web-assets-http-2xx
+    app.kubernetes.io/instance: web-assets
+    app.kubernetes.io/part-of: web-assets
+spec:
+  prober:
+    url: ps09rp.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://web-assets.alexlebens.dev/logo/logo.svg
