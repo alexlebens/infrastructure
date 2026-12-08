@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Gitea Stale Branch Pruner.
+
+Deletes stale remote branches matching configured prefixes (e.g. ``auto/``, ``tmp/``)
+when they have no open pull request and their last commit is older than a
+configured threshold.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+PROTECTED_BRANCHES = frozenset({"main", "manifests"})
+
+
+def api_request(
+    base_url: str,
+    token: str,
+    method: str,
+    path: str,
+    timeout: int = 30,
+) -> tuple[int, Any]:
+    """Send an authenticated request to the Gitea REST API."""
+    url = f"{base_url.rstrip('/')}/api/v1{path}"
+    req = urllib.request.Request(
+        url,
+        method=method,
+        headers={
+            "Authorization": f"token {token}",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return resp.status, json.loads(body) if body else None
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        return exc.code, err_body
+
+
+def paginate(
+    base_url: str,
+    token: str,
+    path_prefix: str,
+    request_fn: Any = api_request,
+) -> list[dict[str, Any]]:
+    """Fetch all pages for a paginated Gitea API list endpoint."""
+    items: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        sep = "&" if "?" in path_prefix else "?"
+        status, data = request_fn(base_url, token, "GET", f"{path_prefix}{sep}limit=50&page={page}")
+        if status != 200 or not isinstance(data, list):
+            raise RuntimeError(f"GET {path_prefix} page {page} failed ({status}): {data}")
+        if not data:
+            break
+        items.extend(data)
+        if len(data) < 50:
+            break
+        page += 1
+    return items
+
+
+def prune_branches(
+    base_url: str,
+    token: str,
+    repo: str,
+    stale_days: int = 7,
+    dry_run: bool = False,
+    prefixes: tuple[str, ...] = ("auto/", "tmp/"),
+    now: datetime.datetime | None = None,
+    request_fn: Any = api_request,
+) -> dict[str, int]:
+    """Prune stale branches without open PRs and return summary counts."""
+    current_time = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = current_time - datetime.timedelta(days=stale_days)
+    print(
+        f"Scanning {repo} for branches matching {prefixes} older than {stale_days}d "
+        f"(cutoff: {cutoff.isoformat()}, dry_run={dry_run})"
+    )
+
+    open_prs = paginate(base_url, token, f"/repos/{repo}/pulls?state=open", request_fn=request_fn)
+    open_heads = {
+        pr["head"]["ref"]
+        for pr in open_prs
+        if isinstance(pr.get("head"), dict) and pr["head"].get("ref")
+    }
+    print(f"Found {len(open_heads)} open PR head branch(es) to preserve.")
+
+    branches = paginate(base_url, token, f"/repos/{repo}/branches", request_fn=request_fn)
+    print(f"Found {len(branches)} total branch(es).")
+
+    deleted = 0
+    would_delete = 0
+    skipped_open_pr = 0
+    failed = 0
+
+    for branch in branches:
+        name = branch.get("name", "")
+        if not name or name in PROTECTED_BRANCHES or branch.get("protected"):
+            continue
+        if prefixes and not name.startswith(prefixes):
+            continue
+        if name in open_heads:
+            skipped_open_pr += 1
+            continue
+
+        ts_raw = (branch.get("commit") or {}).get("timestamp", "")
+        if not ts_raw:
+            print(f"Skipping {name}: missing commit timestamp")
+            continue
+        ts = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        if ts >= cutoff:
+            continue
+
+        if dry_run:
+            print(f"[DRY RUN] Would delete {name} (last commit: {ts.isoformat()})")
+            would_delete += 1
+            continue
+
+        encoded_name = urllib.parse.quote(name, safe="")
+        status, resp = request_fn(
+            base_url, token, "DELETE", f"/repos/{repo}/branches/{encoded_name}"
+        )
+        if status in (200, 204):
+            print(f"Deleted {name} (last commit: {ts.isoformat()})")
+            deleted += 1
+        else:
+            print(f"ERROR deleting {name} ({status}): {resp}", file=sys.stderr)
+            failed += 1
+
+    summary = {
+        "total": len(branches),
+        "skipped_open_pr": skipped_open_pr,
+        "deleted": deleted,
+        "would_delete": would_delete,
+        "failed": failed,
+    }
+    print(
+        f"Summary: total={summary['total']}, skipped_open_pr={summary['skipped_open_pr']}, "
+        f"deleted={summary['deleted']}, would_delete={summary['would_delete']}, "
+        f"failed={summary['failed']}"
+    )
+    return summary
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments with environment variable fallbacks."""
+    parser = argparse.ArgumentParser(
+        description="Prune stale Gitea branches without open pull requests."
+    )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("GITEA_TOKEN", ""),
+        help="Gitea API token (default: GITEA_TOKEN)",
+    )
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("GITEA_URL", ""),
+        help="Gitea server URL (default: GITEA_URL)",
+    )
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("REPOSITORY", ""),
+        help="Repository in owner/name format (default: REPOSITORY)",
+    )
+    parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=int(os.environ.get("STALE_DAYS", "7") or "7"),
+        help="Delete matching branches older than this many days (default: 7)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=os.environ.get("DRY_RUN", "false").lower() == "true",
+        help="List branches that would be deleted without deleting them",
+    )
+    parser.add_argument(
+        "--prefixes",
+        default=os.environ.get("BRANCH_PREFIXES", "auto/,tmp/"),
+        help="Comma-separated branch prefixes to prune (default: auto/,tmp/)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point."""
+    args = parse_args(argv)
+    if not args.token:
+        print("ERROR: GITEA_TOKEN / --token is required", file=sys.stderr)
+        return 1
+    if not args.url:
+        print("ERROR: GITEA_URL / --url is required", file=sys.stderr)
+        return 1
+    if not args.repo:
+        print("ERROR: REPOSITORY / --repo is required", file=sys.stderr)
+        return 1
+
+    prefixes = tuple(p.strip() for p in args.prefixes.split(",") if p.strip())
+    summary = prune_branches(
+        base_url=args.url,
+        token=args.token,
+        repo=args.repo,
+        stale_days=args.stale_days,
+        dry_run=args.dry_run,
+        prefixes=prefixes,
+    )
+    return 1 if summary["failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
