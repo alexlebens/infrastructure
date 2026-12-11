@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+#MISE description="Render Fedora CoreOS Butane configs to Ignition JSON"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/log.sh
+source "${REPO_ROOT}/.mise/lib/log.sh"
+
+ORIGINAL_ARGS=("$@")
+DUMMY=false
+DECRYPTED=false
+OUTPUT_DIR=""
+POSITIONAL=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dummy)
+      DUMMY=true
+      shift
+      ;;
+    --_decrypted)
+      DECRYPTED=true
+      shift
+      ;;
+    --output-dir)
+      if [[ $# -lt 2 ]]; then
+        log_fatal "--output-dir requires a directory path"
+      fi
+      OUTPUT_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: mise run fcos:render [--dummy] [--output-dir <dir>] <cluster> [node]"
+      echo "Renders clusters/<cluster>/os/nodes/<node>.bu (or all nodes) to Ignition JSON."
+      exit 0
+      ;;
+    -*)
+      log_fatal "Unknown argument: $1"
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ ${#POSITIONAL[@]} -lt 1 ]] || [[ ${#POSITIONAL[@]} -gt 2 ]]; then
+  log_fatal "Usage: mise run fcos:render [--dummy] [--output-dir <dir>] <cluster> [node]"
+fi
+
+CLUSTER_NAME_ARG="${POSITIONAL[0]}"
+NODE_ARG="${POSITIONAL[1]:-}"
+
+CLUSTER_OS_DIR="${REPO_ROOT}/clusters/${CLUSTER_NAME_ARG}/os"
+BASE_DIR="${REPO_ROOT}/os/fcos-base"
+CLUSTER_ENV="${CLUSTER_OS_DIR}/cluster.env"
+SECRETS_FILE="${CLUSTER_OS_DIR}/secrets.sops.yaml"
+NODES_DIR="${CLUSTER_OS_DIR}/nodes"
+OUT_DIR="${OUTPUT_DIR:-${CLUSTER_OS_DIR}/dist}"
+
+if [[ ! -d "$CLUSTER_OS_DIR" ]]; then
+  log_fatal "Cluster OS directory not found: ${CLUSTER_OS_DIR}"
+fi
+if [[ ! -f "$CLUSTER_ENV" ]]; then
+  log_fatal "Cluster env file not found: ${CLUSTER_ENV}"
+fi
+if [[ ! -d "$BASE_DIR" ]]; then
+  log_fatal "Shared Butane base directory not found: ${BASE_DIR}"
+fi
+
+if [[ "$DUMMY" == true ]]; then
+  export K3S_TOKEN="dummy-k3s-token-for-ci"
+  export SSH_AUTHORIZED_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForFcosValidation dummy@ci"
+  # shellcheck disable=SC2016
+  export FALLBACK_PASSWORD_HASH='$y$j9T$dummySalt$dummyHashForValidation'
+elif [[ "$DECRYPTED" != true ]]; then
+  if [[ ! -f "$SECRETS_FILE" ]]; then
+    log_fatal "Missing ${SECRETS_FILE}. Copy secrets.sops.yaml.example to secrets.sops.yaml and encrypt with sops."
+  fi
+  local_cmd="$(printf '%q ' "$0" --_decrypted "${ORIGINAL_ARGS[@]}")"
+  exec sops exec-env "$SECRETS_FILE" "${local_cmd% }"
+fi
+
+set -a
+# shellcheck source=/dev/null
+source "$CLUSTER_ENV"
+set +a
+
+ENVSUBST_VARS='${CLUSTER_NAME} ${K3S_VERSION} ${K3S_API_ENDPOINT} ${CLUSTER_CIDR} ${SERVICE_CIDR} ${HARBOR_HOST} ${NODE_GATEWAY} ${NODE_DNS} ${K3S_TOKEN} ${SSH_AUTHORIZED_KEY} ${FALLBACK_PASSWORD_HASH}'
+
+BASE_TMP="$(mktemp -d)"
+trap 'rm -rf "${BASE_TMP:-}"' EXIT
+
+log_step "Rendering shared Butane base snippets for ${CLUSTER_NAME_ARG}"
+shopt -s nullglob
+base_files=("${BASE_DIR}"/*.bu)
+shopt -u nullglob
+if [[ ${#base_files[@]} -eq 0 ]]; then
+  log_fatal "No .bu files found in ${BASE_DIR}"
+fi
+
+for base_bu in "${base_files[@]}"; do
+  base_name="$(basename "$base_bu" .bu)"
+  envsubst "$ENVSUBST_VARS" < "$base_bu" | butane --strict > "${BASE_TMP}/${base_name}.ign"
+  log_info "Pre-transpiled ${base_name}.bu -> ${base_name}.ign"
+done
+
+mkdir -p "$OUT_DIR"
+
+node_files=()
+if [[ -n "$NODE_ARG" ]]; then
+  node_name="${NODE_ARG%.bu}"
+  node_bu="${NODES_DIR}/${node_name}.bu"
+  if [[ ! -f "$node_bu" ]]; then
+    log_fatal "Node Butane file not found: ${node_bu}"
+  fi
+  node_files=("$node_bu")
+else
+  shopt -s nullglob
+  node_files=("${NODES_DIR}"/*.bu)
+  shopt -u nullglob
+  if [[ ${#node_files[@]} -eq 0 ]]; then
+    log_fatal "No node .bu files found in ${NODES_DIR}"
+  fi
+fi
+
+log_step "Rendering node Ignition configs into ${OUT_DIR}"
+for node_bu in "${node_files[@]}"; do
+  node_name="$(basename "$node_bu" .bu)"
+  out_file="${OUT_DIR}/${node_name}.ign"
+  envsubst "$ENVSUBST_VARS" < "$node_bu" | butane --strict --files-dir "$BASE_TMP" > "$out_file"
+  log_info "Rendered ${node_name}.bu -> ${out_file}"
+done
+
+log_success "Rendered ${#node_files[@]} Ignition config(s) for ${CLUSTER_NAME_ARG}"

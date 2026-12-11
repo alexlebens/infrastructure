@@ -1,0 +1,73 @@
+variant: fcos
+version: 1.6.0
+passwd:
+  users:
+    - name: core
+      ssh_authorized_keys:
+        - "${SSH_AUTHORIZED_KEY}"
+      password_hash: "${FALLBACK_PASSWORD_HASH}"
+storage:
+  files:
+    - path: /etc/modules-load.d/k8s.conf
+      mode: 0644
+      contents:
+        inline: |
+          overlay
+          br_netfilter
+    - path: /etc/sysctl.d/99-kubernetes.conf
+      mode: 0644
+      contents:
+        inline: |
+          net.ipv4.ip_forward = 1
+          net.bridge.bridge-nf-call-iptables = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.conf.all.rp_filter = 0
+          net.ipv4.conf.default.rp_filter = 0
+          fs.inotify.max_user_watches = 524288
+          fs.inotify.max_user_instances = 1024
+          vm.max_map_count = 262144
+    - path: /etc/chrony.conf
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: |
+          # Local chrony hosts (ps08rp/ps09rp/ps10rp) can be added here alongside pool servers
+          pool time.cloudflare.com iburst
+          driftfile /var/lib/chrony/drift
+          makestep 1.0 3
+          rtcsync
+    - path: /etc/rancher/k3s/registries.yaml
+      mode: 0644
+      contents:
+        inline: |
+          mirrors:
+            docker.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-registry-1.docker.io"
+            ghcr.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-ghcr.io"
+            quay.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-quay.io"
+            gcr.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-gcr.io"
+            registry.k8s.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-registry.k8s"
+            dhi.io:
+              endpoint:
+                - "https://${HARBOR_HOST}/v2/proxy-dhi.io"
+    - path: /etc/zincati/config.d/55-updates-strategy.toml
+      mode: 0644
+      contents:
+        inline: |
+          # Per-node overrides can stagger maintenance days to protect etcd/Ceph quorum
+          [updates]
+          strategy = "periodic"
+
+          [[updates.periodic.window]]
+          days = [ "Sun" ]
+          start_time = "03:00"
+          length_minutes = 60
