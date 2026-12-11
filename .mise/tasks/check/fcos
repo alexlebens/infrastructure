@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Validate Fedora CoreOS Butane configs with dummy secrets"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/log.sh
+source "${REPO_ROOT}/.mise/lib/log.sh"
+
+if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
+  echo "Usage: mise run check:fcos"
+  echo "Renders all clusters/*/os/nodes/*.bu configs with dummy secrets via butane --strict and validates JSON."
+  exit 0
+fi
+
+shopt -s nullglob
+node_bus=("${REPO_ROOT}"/clusters/*/os/nodes/*.bu)
+shopt -u nullglob
+
+if [[ ${#node_bus[@]} -eq 0 ]]; then
+  log_info "No FCOS node Butane configs found under clusters/*/os/nodes/."
+  exit 0
+fi
+
+declare -A seen_clusters=()
+clusters=()
+for bu in "${node_bus[@]}"; do
+  cluster_dir="${bu%/os/nodes/*.bu}"
+  cluster="$(basename "$cluster_dir")"
+  if [[ -z "${seen_clusters[$cluster]:-}" ]]; then
+    seen_clusters["$cluster"]=1
+    clusters+=("$cluster")
+  fi
+done
+
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "${TMP_ROOT:-}"' EXIT
+
+log_step "Validating FCOS Butane configs across ${#clusters[@]} cluster(s)"
+total_ign=0
+for cluster in "${clusters[@]}"; do
+  cluster_out="${TMP_ROOT}/${cluster}"
+  "${REPO_ROOT}/.mise/tasks/fcos/render" --dummy --output-dir "$cluster_out" "$cluster"
+
+  shopt -s nullglob
+  ign_files=("${cluster_out}"/*.ign)
+  shopt -u nullglob
+  if [[ ${#ign_files[@]} -eq 0 ]]; then
+    log_fatal "No .ign files produced for cluster ${cluster}"
+  fi
+
+  for ign in "${ign_files[@]}"; do
+    jq -e '.ignition.version' "$ign" >/dev/null
+    log_info "Verified JSON schema for ${cluster}/$(basename "$ign")"
+    total_ign=$((total_ign + 1))
+  done
+done
+
+log_success "Validated ${total_ign} Fedora CoreOS Ignition config(s)!"

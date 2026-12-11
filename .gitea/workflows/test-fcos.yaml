@@ -1,0 +1,50 @@
+name: test-fcos
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - ".gitea/workflows/test-fcos.yaml"
+      - ".mise/tasks/fcos/**"
+      - ".mise/tasks/check/fcos"
+      - ".sops.yaml"
+      - "os/fcos-base/**"
+      - "clusters/*/os/**"
+
+jobs:
+  test-fcos:
+    runs-on: ubuntu-runner
+    env:
+      FAILED_STAGE: "Initialization"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Tools (mise)
+        run: mise install
+
+      - name: Validate Butane & Ignition Configs
+        run: |
+          echo "FAILED_STAGE=check:fcos" >> "$GITHUB_ENV"
+          mise run check:fcos
+
+      - name: ntfy Failed
+        uses: niniyas/ntfy-action@96acac57fdc91d4c4f50b78486c1ed6f03f9f61c # master
+        if: failure()
+        with:
+          url: "${{ secrets.NTFY_URL }}"
+          topic: "${{ vars.NTFY_TOPIC }}"
+          title: "🚨 FCOS Butane Validation Failure"
+          priority: 3
+          headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
+          tags: action,failed
+          details: "FCOS Butane validation failed at stage: ${{ env.FAILED_STAGE }}"
+          icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/fedora.png"
+          actions:
+            '[{"action": "view", "label": "View Run", "url": "${{ vars.PUBLIC_URL }}/${{ github.repository
+            }}/actions/runs/${{ github.run_id }}", "clear": true}]'

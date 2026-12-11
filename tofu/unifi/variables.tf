@@ -1,7 +1,7 @@
 variable "unifi_url" {
   description = "UniFi gateway (UDM-Pro) base URL, without /api"
   type        = string
-  default     = "https://10.232.0.1"
+  default     = "https://nw01un.alexlebens.dev"
 }
 
 variable "openbao_address" {
