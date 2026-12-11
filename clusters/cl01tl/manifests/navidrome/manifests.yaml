@@ -377,30 +377,6 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: navidrome-main
-  labels:
-    app.kubernetes.io/instance: navidrome
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: navidrome
-    app.kubernetes.io/service: navidrome-main
-    helm.sh/chart: navidrome-5.4.0
-  namespace: navidrome
-spec:
-  type: ClusterIP
-  ports:
-    - port: 80
-      targetPort: 4533
-      protocol: TCP
-      name: http
-  selector:
-    app.kubernetes.io/controller: main
-    app.kubernetes.io/instance: navidrome
-    app.kubernetes.io/name: navidrome
----
-# Source: navidrome/charts/navidrome/templates/common.yaml
-apiVersion: v1
-kind: Service
-metadata:
   name: navidrome-audiomuse
   labels:
     app.kubernetes.io/instance: navidrome
@@ -442,6 +418,30 @@ spec:
       name: http
   selector:
     app.kubernetes.io/controller: feishin
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/name: navidrome
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: navidrome-main
+  labels:
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    app.kubernetes.io/service: navidrome-main
+    helm.sh/chart: navidrome-5.4.0
+  namespace: navidrome
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 4533
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: main
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/name: navidrome
 ---
@@ -546,6 +546,146 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: navidrome-audiomuse
+  labels:
+    app.kubernetes.io/controller: audiomuse
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.4.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: audiomuse
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: audiomuse
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: HOME
+            value: /home/ubuntu
+          - name: TEMP_DIR
+            value: /tmp/temp_audio
+          - name: IVF_DISK_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: CLAP_OTHER_FEATURES_CACHE_DIR
+            value: /tmp/ivf_cache
+          - name: TZ
+            value: America/Chicago
+          - name: REDIS_URL
+            value: redis://navidrome-valkey.navidrome:6379/0
+          - name: POSTGRES_USER
+            valueFrom:
+              secretKeyRef:
+                key: user
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                key: password
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_DB
+            valueFrom:
+              secretKeyRef:
+                key: dbname
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_HOST
+            valueFrom:
+              secretKeyRef:
+                key: host
+                name: navidrome-postgres-cluster-app
+          - name: POSTGRES_PORT
+            valueFrom:
+              secretKeyRef:
+                key: port
+                name: navidrome-postgres-cluster-app
+          image: ghcr.io/neptunehub/audiomuse-ai:3.8.1@sha256:73f00c8dab651f6246fb13179d703d36184bb7ca9e404ec29da4b9417644f4f5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+          resources:
+            requests:
+              cpu: 10m
+              memory: 630Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /
+              port: 8000
+            periodSeconds: 10
+          volumeMounts:
+          - mountPath: /home/ubuntu
+            name: audiomuse-home
+          - mountPath: /music
+            name: music
+            readOnly: true
+          - mountPath: /music-grabber
+            name: music-grabber
+            readOnly: true
+          - mountPath: /music-single
+            name: music-single
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: audiomuse-home
+        - name: music
+          persistentVolumeClaim:
+            claimName: navidrome-music-nfs-storage
+        - name: music-grabber
+          persistentVolumeClaim:
+            claimName: navidrome-music-grabber-nfs-storage
+        - name: music-single
+          persistentVolumeClaim:
+            claimName: navidrome-music-single-nfs-storage
+        - emptyDir: {}
+          name: tmp
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: navidrome-audiomuse-worker
   labels:
     app.kubernetes.io/controller: audiomuse-worker
@@ -629,7 +769,7 @@ spec:
               secretKeyRef:
                 key: port
                 name: navidrome-postgres-cluster-app
-          image: ghcr.io/neptunehub/audiomuse-ai:3.8.0@sha256:7e75b8b3586bcd460da9028534ce8e8111f9591d5669961d0044596b64cb1547
+          image: ghcr.io/neptunehub/audiomuse-ai:3.8.1@sha256:73f00c8dab651f6246fb13179d703d36184bb7ca9e404ec29da4b9417644f4f5
           name: main
           resources:
             requests:
@@ -922,146 +1062,6 @@ spec:
             defaultMode: 493
             name: navidrome-scripts
           name: scripts
-        - emptyDir: {}
-          name: tmp
----
-# Source: navidrome/charts/navidrome/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: navidrome-audiomuse
-  labels:
-    app.kubernetes.io/controller: audiomuse
-    app.kubernetes.io/instance: navidrome
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: navidrome
-    helm.sh/chart: navidrome-5.4.0
-  annotations:
-    reloader.stakater.com/auto: "true"
-  namespace: navidrome
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: audiomuse
-      app.kubernetes.io/instance: navidrome
-      app.kubernetes.io/name: navidrome
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: audiomuse
-        app.kubernetes.io/instance: navidrome
-        app.kubernetes.io/name: navidrome
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: navidrome
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1000
-        fsGroupChangePolicy: OnRootMismatch
-        runAsGroup: 1000
-        runAsNonRoot: true
-        runAsUser: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - env:
-          - name: HOME
-            value: /home/ubuntu
-          - name: TEMP_DIR
-            value: /tmp/temp_audio
-          - name: IVF_DISK_CACHE_DIR
-            value: /tmp/ivf_cache
-          - name: CLAP_OTHER_FEATURES_CACHE_DIR
-            value: /tmp/ivf_cache
-          - name: TZ
-            value: America/Chicago
-          - name: REDIS_URL
-            value: redis://navidrome-valkey.navidrome:6379/0
-          - name: POSTGRES_USER
-            valueFrom:
-              secretKeyRef:
-                key: user
-                name: navidrome-postgres-cluster-app
-          - name: POSTGRES_PASSWORD
-            valueFrom:
-              secretKeyRef:
-                key: password
-                name: navidrome-postgres-cluster-app
-          - name: POSTGRES_DB
-            valueFrom:
-              secretKeyRef:
-                key: dbname
-                name: navidrome-postgres-cluster-app
-          - name: POSTGRES_HOST
-            valueFrom:
-              secretKeyRef:
-                key: host
-                name: navidrome-postgres-cluster-app
-          - name: POSTGRES_PORT
-            valueFrom:
-              secretKeyRef:
-                key: port
-                name: navidrome-postgres-cluster-app
-          image: ghcr.io/neptunehub/audiomuse-ai:3.8.0@sha256:7e75b8b3586bcd460da9028534ce8e8111f9591d5669961d0044596b64cb1547
-          livenessProbe:
-            httpGet:
-              path: /
-              port: 8000
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /
-              port: 8000
-          resources:
-            requests:
-              cpu: 10m
-              memory: 630Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          startupProbe:
-            failureThreshold: 30
-            httpGet:
-              path: /
-              port: 8000
-            periodSeconds: 10
-          volumeMounts:
-          - mountPath: /home/ubuntu
-            name: audiomuse-home
-          - mountPath: /music
-            name: music
-            readOnly: true
-          - mountPath: /music-grabber
-            name: music-grabber
-            readOnly: true
-          - mountPath: /music-single
-            name: music-single
-            readOnly: true
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - emptyDir: {}
-          name: audiomuse-home
-        - name: music
-          persistentVolumeClaim:
-            claimName: navidrome-music-nfs-storage
-        - name: music-grabber
-          persistentVolumeClaim:
-            claimName: navidrome-music-grabber-nfs-storage
-        - name: music-single
-          persistentVolumeClaim:
-            claimName: navidrome-music-single-nfs-storage
         - emptyDir: {}
           name: tmp
 ---
