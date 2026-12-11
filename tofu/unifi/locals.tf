@@ -21,6 +21,10 @@ locals {
       subnet     = "10.236.0.1/24"
       dhcp_start = "10.236.0.100"
       dhcp_stop  = "10.236.0.200"
+      pxe = {
+        server   = "10.232.1.61"
+        filename = "ipxe-arm64.efi"
+      }
     }
     "cl03fd" = {
       vlan_id    = 5
