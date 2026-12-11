@@ -87,7 +87,39 @@ set -a
 source "$CLUSTER_ENV"
 set +a
 
-ENVSUBST_VARS='${CLUSTER_NAME} ${K3S_VERSION} ${K3S_API_ENDPOINT} ${CLUSTER_CIDR} ${SERVICE_CIDR} ${HARBOR_HOST} ${NODE_GATEWAY} ${NODE_DNS} ${K3S_TOKEN} ${SSH_AUTHORIZED_KEY} ${FALLBACK_PASSWORD_HASH}'
+render_template() {
+  local src="$1"
+  python - "$src" <<'PY'
+import os
+import re
+import sys
+
+ALLOWED = (
+    "CLUSTER_NAME",
+    "K3S_VERSION",
+    "K3S_API_ENDPOINT",
+    "CLUSTER_CIDR",
+    "SERVICE_CIDR",
+    "HARBOR_HOST",
+    "NODE_GATEWAY",
+    "NODE_DNS",
+    "K3S_TOKEN",
+    "SSH_AUTHORIZED_KEY",
+    "FALLBACK_PASSWORD_HASH",
+)
+PATTERN = re.compile(r"\$\{(" + "|".join(ALLOWED) + r")\}")
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    content = fh.read()
+
+missing = sorted({m.group(1) for m in PATTERN.finditer(content) if m.group(1) not in os.environ})
+if missing:
+    sys.stderr.write(f"Error: missing required environment variable(s) for {sys.argv[1]}: {', '.join(missing)}\n")
+    sys.exit(1)
+
+sys.stdout.write(PATTERN.sub(lambda m: os.environ[m.group(1)], content))
+PY
+}
 
 BASE_TMP="$(mktemp -d)"
 trap 'rm -rf "${BASE_TMP:-}"' EXIT
@@ -102,7 +134,7 @@ fi
 
 for base_bu in "${base_files[@]}"; do
   base_name="$(basename "$base_bu" .bu)"
-  envsubst "$ENVSUBST_VARS" < "$base_bu" | butane --strict > "${BASE_TMP}/${base_name}.ign"
+  render_template "$base_bu" | butane --strict > "${BASE_TMP}/${base_name}.ign"
   log_info "Pre-transpiled ${base_name}.bu -> ${base_name}.ign"
 done
 
@@ -129,7 +161,7 @@ log_step "Rendering node Ignition configs into ${OUT_DIR}"
 for node_bu in "${node_files[@]}"; do
   node_name="$(basename "$node_bu" .bu)"
   out_file="${OUT_DIR}/${node_name}.ign"
-  envsubst "$ENVSUBST_VARS" < "$node_bu" | butane --strict --files-dir "$BASE_TMP" > "$out_file"
+  render_template "$node_bu" | butane --strict --files-dir "$BASE_TMP" > "$out_file"
   log_info "Rendered ${node_name}.bu -> ${out_file}"
 done
 
