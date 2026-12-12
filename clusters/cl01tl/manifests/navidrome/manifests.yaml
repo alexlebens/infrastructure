@@ -546,6 +546,261 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: navidrome-feishin
+  labels:
+    app.kubernetes.io/controller: feishin
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.4.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: feishin
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: feishin
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 101
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: SERVER_NAME
+            value: talos
+          - name: SERVER_LOCK
+            value: "true"
+          - name: SERVER_TYPE
+            value: navidrome
+          - name: SERVER_URL
+            value: https://navidrome.alexlebens.dev
+          image: ghcr.io/jeffvli/feishin:1.17.0@sha256:6c75a4d3b99065ac245e2eb2b693fde3e5f2a6fe41c9e255da4fcb8948071965
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 9180
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9180
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /var/cache/nginx
+            name: feishin-cache
+          - mountPath: /etc/nginx/conf.d
+            name: feishin-conf
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: feishin-cache
+        - emptyDir: {}
+          name: feishin-conf
+        - emptyDir: {}
+          name: tmp
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navidrome-main
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: navidrome
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: navidrome
+    helm.sh/chart: navidrome-5.4.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: navidrome
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: navidrome
+      app.kubernetes.io/name: navidrome
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: navidrome
+        app.kubernetes.io/name: navidrome
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: navidrome
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - command:
+          - /bin/sh
+          - /scripts/download-plugins.sh
+          image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
+          name: download-plugins
+          resources:
+            requests:
+              cpu: 10m
+              memory: 10Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /data
+            name: data
+          - mountPath: /scripts/download-plugins.sh
+            name: scripts
+            readOnly: true
+            subPath: download-plugins.sh
+          - mountPath: /tmp
+            name: tmp
+      containers: 
+        - env:
+          - name: ND_MUSICFOLDER
+            value: /music
+          - name: ND_DATAFOLDER
+            value: /data
+          - name: ND_CACHEFOLDER
+            value: /cache
+          - name: ND_BASEURL
+            value: https://navidrome.alexlebens.dev
+          - name: ND_ENABLEINSIGHTSCOLLECTOR
+            value: "false"
+          - name: ND_PROMETHEUS_ENABLED
+            value: "true"
+          - name: ND_AUTOIMPORTPLAYLISTS
+            value: "true"
+          - name: ND_PLUGINS_ENABLED
+            value: "true"
+          - name: ND_PLUGINS_AUTORELOAD
+            value: "true"
+          - name: ND_LYRICSPRIORITY
+            value: embedded,nd-lyrics
+          - name: ND_AGENTS
+            value: audiomuseai,lastfm,deezer
+          - name: ND_DEVARTISTINFOTIMETOLIVE
+            value: 1s
+          image: ghcr.io/navidrome/navidrome:0.65.0@sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4533
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4533
+          resources:
+            limits:
+              gpu.intel.com/i915: 1
+            requests:
+              cpu: 25m
+              gpu.intel.com/i915: 1
+              memory: 130Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            failureThreshold: 60
+            httpGet:
+              path: /ping
+              port: 4533
+            periodSeconds: 5
+          volumeMounts:
+          - mountPath: /cache
+            name: cache
+          - mountPath: /data
+            name: data
+          - mountPath: /music
+            name: music
+            readOnly: true
+          - mountPath: /music-grabber
+            name: music-grabber
+            readOnly: true
+          - mountPath: /music-single
+            name: music-single
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: cache
+        - name: data
+          persistentVolumeClaim:
+            claimName: navidrome-data
+        - name: music
+          persistentVolumeClaim:
+            claimName: navidrome-music-nfs-storage
+        - name: music-grabber
+          persistentVolumeClaim:
+            claimName: navidrome-music-grabber-nfs-storage
+        - name: music-single
+          persistentVolumeClaim:
+            claimName: navidrome-music-single-nfs-storage
+        - configMap:
+            defaultMode: 493
+            name: navidrome-scripts
+          name: scripts
+        - emptyDir: {}
+          name: tmp
+---
+# Source: navidrome/charts/navidrome/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: navidrome-audiomuse
   labels:
     app.kubernetes.io/controller: audiomuse
@@ -810,261 +1065,6 @@ spec:
         - emptyDir: {}
           name: tmp
 ---
-# Source: navidrome/charts/navidrome/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: navidrome-feishin
-  labels:
-    app.kubernetes.io/controller: feishin
-    app.kubernetes.io/instance: navidrome
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: navidrome
-    helm.sh/chart: navidrome-5.4.0
-  annotations:
-    reloader.stakater.com/auto: "true"
-  namespace: navidrome
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: feishin
-      app.kubernetes.io/instance: navidrome
-      app.kubernetes.io/name: navidrome
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: feishin
-        app.kubernetes.io/instance: navidrome
-        app.kubernetes.io/name: navidrome
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: navidrome
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 101
-        fsGroupChangePolicy: OnRootMismatch
-        runAsGroup: 101
-        runAsNonRoot: true
-        runAsUser: 101
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - env:
-          - name: SERVER_NAME
-            value: talos
-          - name: SERVER_LOCK
-            value: "true"
-          - name: SERVER_TYPE
-            value: navidrome
-          - name: SERVER_URL
-            value: https://navidrome.alexlebens.dev
-          image: ghcr.io/jeffvli/feishin:1.17.0@sha256:6c75a4d3b99065ac245e2eb2b693fde3e5f2a6fe41c9e255da4fcb8948071965
-          livenessProbe:
-            httpGet:
-              path: /
-              port: 9180
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /
-              port: 9180
-          resources:
-            requests:
-              cpu: 5m
-              memory: 20Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /var/cache/nginx
-            name: feishin-cache
-          - mountPath: /etc/nginx/conf.d
-            name: feishin-conf
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - emptyDir: {}
-          name: feishin-cache
-        - emptyDir: {}
-          name: feishin-conf
-        - emptyDir: {}
-          name: tmp
----
-# Source: navidrome/charts/navidrome/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: navidrome-main
-  labels:
-    app.kubernetes.io/controller: main
-    app.kubernetes.io/instance: navidrome
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: navidrome
-    helm.sh/chart: navidrome-5.4.0
-  annotations:
-    reloader.stakater.com/auto: "true"
-  namespace: navidrome
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: main
-      app.kubernetes.io/instance: navidrome
-      app.kubernetes.io/name: navidrome
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: main
-        app.kubernetes.io/instance: navidrome
-        app.kubernetes.io/name: navidrome
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: navidrome
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1000
-        fsGroupChangePolicy: OnRootMismatch
-        runAsGroup: 1000
-        runAsNonRoot: true
-        runAsUser: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      initContainers: 
-        - command:
-          - /bin/sh
-          - /scripts/download-plugins.sh
-          image: busybox:1.38.0@sha256:fd8d9aa63ba2f0982b5304e1ee8d3b90a210bc1ffb5314d980eb6962f1a9715d
-          name: download-plugins
-          resources:
-            requests:
-              cpu: 10m
-              memory: 10Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /data
-            name: data
-          - mountPath: /scripts/download-plugins.sh
-            name: scripts
-            readOnly: true
-            subPath: download-plugins.sh
-          - mountPath: /tmp
-            name: tmp
-      containers: 
-        - env:
-          - name: ND_MUSICFOLDER
-            value: /music
-          - name: ND_DATAFOLDER
-            value: /data
-          - name: ND_CACHEFOLDER
-            value: /cache
-          - name: ND_BASEURL
-            value: https://navidrome.alexlebens.dev
-          - name: ND_ENABLEINSIGHTSCOLLECTOR
-            value: "false"
-          - name: ND_PROMETHEUS_ENABLED
-            value: "true"
-          - name: ND_AUTOIMPORTPLAYLISTS
-            value: "true"
-          - name: ND_PLUGINS_ENABLED
-            value: "true"
-          - name: ND_PLUGINS_AUTORELOAD
-            value: "true"
-          - name: ND_LYRICSPRIORITY
-            value: embedded,nd-lyrics
-          - name: ND_AGENTS
-            value: audiomuseai,lastfm,deezer
-          - name: ND_DEVARTISTINFOTIMETOLIVE
-            value: 1s
-          image: ghcr.io/navidrome/navidrome:0.65.0@sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4
-          livenessProbe:
-            httpGet:
-              path: /ping
-              port: 4533
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /ping
-              port: 4533
-          resources:
-            limits:
-              gpu.intel.com/i915: 1
-            requests:
-              cpu: 25m
-              gpu.intel.com/i915: 1
-              memory: 130Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          startupProbe:
-            failureThreshold: 60
-            httpGet:
-              path: /ping
-              port: 4533
-            periodSeconds: 5
-          volumeMounts:
-          - mountPath: /cache
-            name: cache
-          - mountPath: /data
-            name: data
-          - mountPath: /music
-            name: music
-            readOnly: true
-          - mountPath: /music-grabber
-            name: music-grabber
-            readOnly: true
-          - mountPath: /music-single
-            name: music-single
-            readOnly: true
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - emptyDir: {}
-          name: cache
-        - name: data
-          persistentVolumeClaim:
-            claimName: navidrome-data
-        - name: music
-          persistentVolumeClaim:
-            claimName: navidrome-music-nfs-storage
-        - name: music-grabber
-          persistentVolumeClaim:
-            claimName: navidrome-music-grabber-nfs-storage
-        - name: music-single
-          persistentVolumeClaim:
-            claimName: navidrome-music-single-nfs-storage
-        - configMap:
-            defaultMode: 493
-            name: navidrome-scripts
-          name: scripts
-        - emptyDir: {}
-          name: tmp
----
 # Source: navidrome/charts/valkey/charts/valkey/templates/statefulset.yaml
 apiVersion: apps/v1
 kind: StatefulSet
@@ -1279,10 +1279,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-cluster
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   instances: 3
@@ -1356,10 +1356,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-backup-secret
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   secretStoreRef:
@@ -1386,10 +1386,10 @@ metadata:
   name: navidrome-postgres-recovery-secret
   namespace: navidrome
   labels:
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: navidrome-postgres-recovery-secret
 spec:
@@ -3508,10 +3508,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-backup
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   retentionPolicy: 7d
@@ -3549,10 +3549,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-recovery
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   instanceSidecarConfiguration:
@@ -3589,10 +3589,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-cluster
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   selector:
@@ -3668,10 +3668,10 @@ metadata:
   labels:
     app.kubernetes.io/name: navidrome-postgres-alert-rules
     cnpg.io/cluster: navidrome-postgres-cluster
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   groups:
@@ -4381,10 +4381,10 @@ metadata:
   namespace: navidrome
   labels:
     app.kubernetes.io/name: navidrome-postgres-scheduled-backup
-    helm.sh/chart: postgres-cluster-9.1.0
+    helm.sh/chart: postgres-cluster-9.2.0
     app.kubernetes.io/instance: navidrome
     app.kubernetes.io/part-of: navidrome
-    app.kubernetes.io/version: "v1.30.2"
+    app.kubernetes.io/version: "v1.31.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   immediate: true
