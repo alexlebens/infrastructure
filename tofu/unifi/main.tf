@@ -1,3 +1,18 @@
+moved {
+  from = unifi_network.this["cl02fd"]
+  to   = unifi_network.this["cl01tl"]
+}
+
+moved {
+  from = unifi_network.this["cl03fd"]
+  to   = unifi_network.this["cl02tl"]
+}
+
+moved {
+  from = unifi_network.this["cl04fd"]
+  to   = unifi_network.this["cl03tl"]
+}
+
 resource "unifi_network" "this" {
   for_each = local.networks
 
