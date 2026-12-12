@@ -15,7 +15,6 @@
 # ==============================================================================
 locals {
   networks = {
-    # Reserved for future cl01tl subnet migration (cl01tl currently runs on Tanuki VLAN 3)
     "cl01tl" = {
       vlan_id    = 4
       subnet     = "10.236.0.1/24"
