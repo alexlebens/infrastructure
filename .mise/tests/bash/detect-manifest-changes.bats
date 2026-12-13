@@ -149,3 +149,36 @@ gamma"
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value render-dir-csv)" "alpha,beta,gamma"
 }
+
+@test "detect-manifest-changes: --list-clusters emits changed clusters and skips Kargo-managed updates" {
+  mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
+  mkdir -p manifests/clusters/cl02tl/manifests
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  assert_success
+  assert_equal "$(_output_value clusters-detected)" "true"
+  assert_equal "$(_output_value clusters-matrix)" '["cl02tl"]'
+}
+
+@test "detect-manifest-changes: --list-clusters with render-all discovers all clusters with charts" {
+  _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --render-all true
+  assert_success
+  assert_equal "$(_output_value clusters-detected)" "true"
+  assert_equal "$(_output_value clusters-matrix)" '["cl01tl","cl02tl"]'
+}
+
+@test "detect-manifest-changes: --list-clusters with --cluster filters to requested cluster" {
+  _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
+  _fixture_commit
+
+  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --render-all true --cluster cl02tl
+  assert_success
+  assert_equal "$(_output_value clusters-detected)" "true"
+  assert_equal "$(_output_value clusters-matrix)" '["cl02tl"]'
+}

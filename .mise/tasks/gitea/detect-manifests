@@ -5,9 +5,11 @@ set -euo pipefail
 # Parse optional command-line flags
 MAIN_DIR="${MAIN_DIR:-.}"
 MANIFEST_DIR="${MANIFEST_DIR:-}"
-CLUSTER="${CLUSTER:-cl01tl}"
+CLUSTER_ARG=""
+CLUSTER="${CLUSTER:-}"
 RENDER_ALL="${RENDER_ALL:-false}"
 DIFF_TARGET="${DIFF_TARGET:-}"
+LIST_CLUSTERS="${LIST_CLUSTERS:-false}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
 
 while [[ $# -gt 0 ]]; do
@@ -21,6 +23,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --cluster)
+      CLUSTER_ARG="$2"
       CLUSTER="$2"
       shift 2
       ;;
@@ -32,8 +35,12 @@ while [[ $# -gt 0 ]]; do
       DIFF_TARGET="$2"
       shift 2
       ;;
+    --list-clusters)
+      LIST_CLUSTERS=true
+      shift
+      ;;
     -h|--help)
-      echo "Usage: mise run gitea:detect-manifests [--main-dir <dir>] [--manifest-dir <dir>] [--cluster <cluster>] [--render-all <true|false>] [--diff-target <target>]"
+      echo "Usage: mise run gitea:detect-manifests [--main-dir <dir>] [--manifest-dir <dir>] [--cluster <cluster>] [--render-all <true|false>] [--diff-target <target>] [--list-clusters]"
       echo "Identifies which Helm chart directories require rendering and sets workflow outputs."
       exit 0
       ;;
@@ -44,9 +51,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${LIST_CLUSTERS}" == "true" ]]; then
+  CLUSTER="${CLUSTER_ARG:-all}"
+else
+  CLUSTER="${CLUSTER:-cl01tl}"
+fi
+
 if [ ! -d "${MAIN_DIR}" ]; then
   # If running directly inside the infrastructure repo
-  if [ -d "clusters/${CLUSTER}/helm" ]; then
+  if [ -d "clusters/${CLUSTER}/helm" ] || { [[ "${LIST_CLUSTERS}" == "true" ]] && [ -d "clusters" ]; }; then
     MAIN_DIR="."
   else
     echo "Error: Directory '${MAIN_DIR}' not found." >&2
@@ -60,55 +73,113 @@ fi
 
 pushd "${MAIN_DIR}" > /dev/null
 
-if [[ "${RENDER_ALL}" == "true" ]]; then
-  echo ">> Full render requested, discovering all chart paths under clusters/${CLUSTER}/helm ..."
-  RENDER_DIR=$(find "clusters/${CLUSTER}/helm" -mindepth 1 -maxdepth 1 -type d | awk -F/ '{print $NF}' | sort -u)
-else
-  echo ">> Checking for changes from ${DIFF_TARGET} ..."
-  if [ -n "${DIFF_TARGET}" ]; then
-    RENDER_DIR=$(git diff --name-only "${DIFF_TARGET}" | grep -E "^clusters/${CLUSTER}/helm/" | awk -F '/' '{print $4}' | sort -u || true)
+_discover_cluster_render_dirs() {
+  local target_cluster="$1"
+  local render_dirs=""
+
+  if [[ "${RENDER_ALL}" == "true" ]]; then
+    if [ -d "clusters/${target_cluster}/helm" ]; then
+      echo ">> Full render requested, discovering all chart paths under clusters/${target_cluster}/helm ..."
+      render_dirs=$(find "clusters/${target_cluster}/helm" -mindepth 1 -maxdepth 1 -type d | awk -F/ '{print $NF}' | sort -u)
+    fi
   else
-    echo ">> No diff target provided, falling back to HEAD^..HEAD"
-    RENDER_DIR=$(git diff --name-only "HEAD^..HEAD" | grep -E "^clusters/${CLUSTER}/helm/" | awk -F '/' '{print $4}' | sort -u || true)
-  fi
-fi
-
-RENDER_DIR=$(echo "${RENDER_DIR}" | xargs)
-
-if [[ "${RENDER_ALL}" != "true" ]] && [ -n "${RENDER_DIR}" ] && [ -n "${MANIFEST_DIR}" ] && [ -d "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests" ]; then
-  FILTERED_DIR=()
-  BOOTSTRAP_CHARTS=()
-  DELETED_CHARTS=()
-  SKIPPED_KARGO=()
-
-  for D in ${RENDER_DIR}; do
-    HAS_CHART=false
-    [ -f "clusters/${CLUSTER}/helm/${D}/Chart.yaml" ] && HAS_CHART=true
-    HAS_MANIFEST=false
-    [ -d "${MANIFEST_DIR}/clusters/${CLUSTER}/manifests/${D}" ] && HAS_MANIFEST=true
-
-    if [[ "${HAS_CHART}" == "true" && "${HAS_MANIFEST}" == "false" ]]; then
-      FILTERED_DIR+=("${D}")
-      BOOTSTRAP_CHARTS+=("${D}")
-    elif [[ "${HAS_CHART}" == "false" && "${HAS_MANIFEST}" == "true" ]]; then
-      FILTERED_DIR+=("${D}")
-      DELETED_CHARTS+=("${D}")
+    echo ">> Checking for changes from ${DIFF_TARGET} ..."
+    if [ -n "${DIFF_TARGET}" ]; then
+      render_dirs=$(git diff --name-only "${DIFF_TARGET}" | grep -E "^clusters/${target_cluster}/helm/" | awk -F '/' '{print $4}' | sort -u || true)
     else
-      SKIPPED_KARGO+=("${D}")
+      echo ">> No diff target provided, falling back to HEAD^..HEAD"
+      render_dirs=$(git diff --name-only "HEAD^..HEAD" | grep -E "^clusters/${target_cluster}/helm/" | awk -F '/' '{print $4}' | sort -u || true)
+    fi
+  fi
+
+  render_dirs=$(echo "${render_dirs}" | xargs)
+
+  if [[ "${RENDER_ALL}" != "true" ]] && [ -n "${render_dirs}" ] && [ -n "${MANIFEST_DIR}" ] && [ -d "${MANIFEST_DIR}/clusters/${target_cluster}/manifests" ]; then
+    local FILTERED_DIR=()
+    local BOOTSTRAP_CHARTS=()
+    local DELETED_CHARTS=()
+    local SKIPPED_KARGO=()
+
+    for D in ${render_dirs}; do
+      local HAS_CHART=false
+      [ -f "clusters/${target_cluster}/helm/${D}/Chart.yaml" ] && HAS_CHART=true
+      local HAS_MANIFEST=false
+      [ -d "${MANIFEST_DIR}/clusters/${target_cluster}/manifests/${D}" ] && HAS_MANIFEST=true
+
+      if [[ "${HAS_CHART}" == "true" && "${HAS_MANIFEST}" == "false" ]]; then
+        FILTERED_DIR+=("${D}")
+        BOOTSTRAP_CHARTS+=("${D}")
+      elif [[ "${HAS_CHART}" == "false" && "${HAS_MANIFEST}" == "true" ]]; then
+        FILTERED_DIR+=("${D}")
+        DELETED_CHARTS+=("${D}")
+      else
+        SKIPPED_KARGO+=("${D}")
+      fi
+    done
+
+    if [ ${#BOOTSTRAP_CHARTS[@]} -gt 0 ]; then
+      echo ">> Bootstrapping new chart(s): ${BOOTSTRAP_CHARTS[*]}"
+    fi
+    if [ ${#DELETED_CHARTS[@]} -gt 0 ]; then
+      echo ">> Pruning deleted chart(s): ${DELETED_CHARTS[*]}"
+    fi
+    if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
+      echo ">> Skipping Kargo-managed chart(s): ${SKIPPED_KARGO[*]}"
+    fi
+    render_dirs="${FILTERED_DIR[*]:-}"
+  fi
+
+  CLUSTER_RENDER_DIR="${render_dirs}"
+}
+
+if [[ "${LIST_CLUSTERS}" == "true" ]]; then
+  CANDIDATE_CLUSTERS=""
+  if [[ "${CLUSTER}" != "all" ]]; then
+    CANDIDATE_CLUSTERS="${CLUSTER}"
+  elif [[ "${RENDER_ALL}" == "true" ]]; then
+    if [ -d "clusters" ]; then
+      CANDIDATE_CLUSTERS=$(find clusters -mindepth 3 -maxdepth 3 -type d -path 'clusters/*/helm/*' | awk -F/ '{print $2}' | sort -u || true)
+    fi
+  else
+    diff_ref="${DIFF_TARGET:-HEAD^..HEAD}"
+    CANDIDATE_CLUSTERS=$(git diff --name-only "${diff_ref}" | grep -E "^clusters/[^/]+/helm/[^/]+/" | awk -F/ '{print $2}' | sort -u || true)
+  fi
+
+  ACTIVE_CLUSTERS=()
+  for C in ${CANDIDATE_CLUSTERS}; do
+    CLUSTER_RENDER_DIR=""
+    _discover_cluster_render_dirs "${C}"
+    if [ -n "${CLUSTER_RENDER_DIR}" ]; then
+      ACTIVE_CLUSTERS+=("${C}")
     fi
   done
 
-  if [ ${#BOOTSTRAP_CHARTS[@]} -gt 0 ]; then
-    echo ">> Bootstrapping new chart(s): ${BOOTSTRAP_CHARTS[*]}"
+  if [ ${#ACTIVE_CLUSTERS[@]} -gt 0 ]; then
+    CLUSTERS_JSON=$(printf '%s\n' "${ACTIVE_CLUSTERS[@]}" | jq -R -s -c 'split("\n") | map(select(length > 0))')
+    echo ""
+    echo ">> Clusters to Render: ${ACTIVE_CLUSTERS[*]}"
+    echo "----"
+    if [ -n "${GITHUB_OUTPUT}" ]; then
+      echo "clusters-detected=true" >> "${GITHUB_OUTPUT}"
+      echo "clusters-matrix=${CLUSTERS_JSON}" >> "${GITHUB_OUTPUT}"
+    fi
+  else
+    echo ""
+    echo ">> No clusters require manifest rendering"
+    echo "----"
+    if [ -n "${GITHUB_OUTPUT}" ]; then
+      echo "clusters-detected=false" >> "${GITHUB_OUTPUT}"
+      echo "clusters-matrix=[]" >> "${GITHUB_OUTPUT}"
+    fi
   fi
-  if [ ${#DELETED_CHARTS[@]} -gt 0 ]; then
-    echo ">> Pruning deleted chart(s): ${DELETED_CHARTS[*]}"
-  fi
-  if [ ${#SKIPPED_KARGO[@]} -gt 0 ]; then
-    echo ">> Skipping Kargo-managed chart(s): ${SKIPPED_KARGO[*]}"
-  fi
-  RENDER_DIR="${FILTERED_DIR[*]:-}"
+
+  popd > /dev/null
+  exit 0
 fi
+
+CLUSTER_RENDER_DIR=""
+_discover_cluster_render_dirs "${CLUSTER}"
+RENDER_DIR="${CLUSTER_RENDER_DIR}"
 
 if [ -n "${RENDER_DIR}" ]; then
   echo ""

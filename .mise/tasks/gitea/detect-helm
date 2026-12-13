@@ -5,12 +5,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
 REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
 
+ALL_CLUSTERS="${ALL_CLUSTERS:-false}"
+
 # Parse optional command-line flags
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --cluster)
       CLUSTER="$2"
       shift 2
+      ;;
+    --all-clusters)
+      ALL_CLUSTERS=true
+      shift
       ;;
     --base-branch)
       BASE_BRANCH="$2"
@@ -37,7 +43,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run gitea:detect-helm [--cluster <cluster>] [--base-branch <branch>] [--event-name <name>] [--event-before <sha>] [--state-file <path>] [--chart-tooling-hash <hash>] [--script-tooling-hash <hash>]"
+      echo "Usage: mise run gitea:detect-helm [--cluster <cluster> | --all-clusters] [--base-branch <branch>] [--event-name <name>] [--event-before <sha>] [--state-file <path>] [--chart-tooling-hash <hash>] [--script-tooling-hash <hash>]"
       exit 0
       ;;
     *)
@@ -86,37 +92,68 @@ _state_matches() {
 }
 
 # Find changed charts
-RAW_CHARTS=$( (git diff --name-only "${DIFF_TARGET}" | grep -E "^clusters/${CLUSTER}/helm/" || true) | awk -F '/' '{print $4}' | sort -u)
 VALID_CHARTS=""
 SCRIPT_CHARTS=""
 SKIPPED_CHARTS=""
 SKIPPED_SCRIPT_CHARTS=""
 
-for C in $RAW_CHARTS; do
-  if [ -n "$C" ] && [ -f "clusters/${CLUSTER}/helm/${C}/Chart.yaml" ]; then
-    tree_sha=$(git rev-parse "HEAD:clusters/${CLUSTER}/helm/${C}" 2>/dev/null || true)
+if [ "${ALL_CLUSTERS}" = "true" ]; then
+  RAW_TARGETS=$( (git diff --name-only "${DIFF_TARGET}" | grep -E "^clusters/[^/]+/helm/[^/]+/" || true) | awk -F '/' '{print $2 "/" $4}' | sort -u)
+  for target in $RAW_TARGETS; do
+    c_cluster="${target%%/*}"
+    c_chart="${target#*/}"
+    if [ -n "${c_cluster}" ] && [ -n "${c_chart}" ] && [ -f "clusters/${c_cluster}/helm/${c_chart}/Chart.yaml" ]; then
+      tree_sha=$(git rev-parse "HEAD:clusters/${c_cluster}/helm/${c_chart}" 2>/dev/null || true)
 
-    if [ -n "${tree_sha}" ] && _state_matches "charts" "${C}" "${tree_sha}:${CHART_TOOLING_HASH}"; then
-      SKIPPED_CHARTS="${SKIPPED_CHARTS} ${C}(${tree_sha:0:7})"
-    else
-      VALID_CHARTS="${VALID_CHARTS} ${C}"
-    fi
-
-    has_scripts=false
-    if [ -d "clusters/${CLUSTER}/helm/${C}/scripts" ] && ls "clusters/${CLUSTER}/helm/${C}/scripts"/* >/dev/null 2>&1; then
-      has_scripts=true
-    elif [ -d "clusters/${CLUSTER}/helm/${C}/tests" ] && ls "clusters/${CLUSTER}/helm/${C}/tests"/* >/dev/null 2>&1; then
-      has_scripts=true
-    fi
-    if [ "${has_scripts}" = "true" ]; then
-      if [ -n "${tree_sha}" ] && _state_matches "scripts" "${C}" "${tree_sha}:${SCRIPT_TOOLING_HASH}"; then
-        SKIPPED_SCRIPT_CHARTS="${SKIPPED_SCRIPT_CHARTS} ${C}(${tree_sha:0:7})"
+      if [ -n "${tree_sha}" ] && _state_matches "charts" "${target}" "${tree_sha}:${CHART_TOOLING_HASH}"; then
+        SKIPPED_CHARTS="${SKIPPED_CHARTS} ${target}(${tree_sha:0:7})"
       else
-        SCRIPT_CHARTS="${SCRIPT_CHARTS} ${C}"
+        VALID_CHARTS="${VALID_CHARTS} ${target}"
+      fi
+
+      has_scripts=false
+      if [ -d "clusters/${c_cluster}/helm/${c_chart}/scripts" ] && ls "clusters/${c_cluster}/helm/${c_chart}/scripts"/* >/dev/null 2>&1; then
+        has_scripts=true
+      elif [ -d "clusters/${c_cluster}/helm/${c_chart}/tests" ] && ls "clusters/${c_cluster}/helm/${c_chart}/tests"/* >/dev/null 2>&1; then
+        has_scripts=true
+      fi
+      if [ "${has_scripts}" = "true" ]; then
+        if [ -n "${tree_sha}" ] && _state_matches "scripts" "${target}" "${tree_sha}:${SCRIPT_TOOLING_HASH}"; then
+          SKIPPED_SCRIPT_CHARTS="${SKIPPED_SCRIPT_CHARTS} ${target}(${tree_sha:0:7})"
+        else
+          SCRIPT_CHARTS="${SCRIPT_CHARTS} ${target}"
+        fi
       fi
     fi
-  fi
-done
+  done
+else
+  RAW_CHARTS=$( (git diff --name-only "${DIFF_TARGET}" | grep -E "^clusters/${CLUSTER}/helm/" || true) | awk -F '/' '{print $4}' | sort -u)
+  for C in $RAW_CHARTS; do
+    if [ -n "$C" ] && [ -f "clusters/${CLUSTER}/helm/${C}/Chart.yaml" ]; then
+      tree_sha=$(git rev-parse "HEAD:clusters/${CLUSTER}/helm/${C}" 2>/dev/null || true)
+
+      if [ -n "${tree_sha}" ] && _state_matches "charts" "${C}" "${tree_sha}:${CHART_TOOLING_HASH}"; then
+        SKIPPED_CHARTS="${SKIPPED_CHARTS} ${C}(${tree_sha:0:7})"
+      else
+        VALID_CHARTS="${VALID_CHARTS} ${C}"
+      fi
+
+      has_scripts=false
+      if [ -d "clusters/${CLUSTER}/helm/${C}/scripts" ] && ls "clusters/${CLUSTER}/helm/${C}/scripts"/* >/dev/null 2>&1; then
+        has_scripts=true
+      elif [ -d "clusters/${CLUSTER}/helm/${C}/tests" ] && ls "clusters/${CLUSTER}/helm/${C}/tests"/* >/dev/null 2>&1; then
+        has_scripts=true
+      fi
+      if [ "${has_scripts}" = "true" ]; then
+        if [ -n "${tree_sha}" ] && _state_matches "scripts" "${C}" "${tree_sha}:${SCRIPT_TOOLING_HASH}"; then
+          SKIPPED_SCRIPT_CHARTS="${SKIPPED_SCRIPT_CHARTS} ${C}(${tree_sha:0:7})"
+        else
+          SCRIPT_CHARTS="${SCRIPT_CHARTS} ${C}"
+        fi
+      fi
+    fi
+  done
+fi
 
 VALID_CHARTS=$(echo "${VALID_CHARTS}" | xargs)
 SCRIPT_CHARTS=$(echo "${SCRIPT_CHARTS}" | xargs)
@@ -134,7 +171,11 @@ if [ -n "${SKIPPED_SCRIPT_CHARTS}" ]; then
 fi
 
 if [ -n "${VALID_CHARTS}" ]; then
-  CHARTS_JSON=$(echo "${VALID_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0))')
+  if [ "${ALL_CLUSTERS}" = "true" ]; then
+    CHARTS_JSON=$(echo "${VALID_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0) | split("/") | {cluster: .[0], chart: .[1]})')
+  else
+    CHARTS_JSON=$(echo "${VALID_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0))')
+  fi
   echo ""
   echo ">> Charts to test:"
   echo "${VALID_CHARTS}"
@@ -143,7 +184,11 @@ else
 fi
 
 if [ -n "${SCRIPT_CHARTS}" ]; then
-  SCRIPT_CHARTS_JSON=$(echo "${SCRIPT_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0))')
+  if [ "${ALL_CLUSTERS}" = "true" ]; then
+    SCRIPT_CHARTS_JSON=$(echo "${SCRIPT_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0) | split("/") | {cluster: .[0], chart: .[1]})')
+  else
+    SCRIPT_CHARTS_JSON=$(echo "${SCRIPT_CHARTS}" | jq -R -c 'split(" ") | map(select(length > 0))')
+  fi
   echo ">> Charts with scripts/tests:"
   echo "${SCRIPT_CHARTS}"
 else

@@ -172,3 +172,42 @@ _run_detect() {
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value matrix)" '["alpha"]'
 }
+
+@test "detect-helm-changes: --all-clusters emits {cluster, chart} objects across clusters" {
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_write "clusters/other/helm/alpha/values.yaml" "x: 1"
+  _fixture_write "clusters/other/helm/alpha/scripts/run.sh" "echo ok"
+  _fixture_commit
+
+  _run_detect --all-clusters
+  assert_success
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value matrix)" '[{"cluster":"cl01tl","chart":"alpha"},{"cluster":"other","chart":"alpha"}]'
+  assert_equal "$(_output_value charts)" "cl01tl/alpha other/alpha"
+  assert_equal "$(_output_value scripts-detected)" "true"
+  assert_equal "$(_output_value script-matrix)" '[{"cluster":"other","chart":"alpha"}]'
+}
+
+@test "detect-helm-changes: --all-clusters isolates pass-state cache by cluster/chart" {
+  git checkout -q -b "feat/all-clusters-cache"
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_write "clusters/other/helm/alpha/values.yaml" "x: 1"
+  _fixture_commit "commit 1"
+
+  local cl01_tree state_file
+  cl01_tree="$(git rev-parse HEAD:clusters/cl01tl/helm/alpha)"
+  state_file="${BATS_TEST_TMPDIR}/state.json"
+
+  jq -n --arg a "${cl01_tree}:chash1" '{charts: {"cl01tl/alpha": $a}, scripts: {}}' > "${state_file}"
+
+  run "${MISE_TASKS_DIR}/gitea/detect-helm" \
+    --all-clusters \
+    --event-name pull_request \
+    --base-branch main \
+    --state-file "${state_file}" \
+    --chart-tooling-hash "chash1"
+
+  assert_success
+  assert_equal "$(_output_value changes-detected)" "true"
+  assert_equal "$(_output_value matrix)" '[{"cluster":"other","chart":"alpha"}]'
+}
