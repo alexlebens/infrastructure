@@ -47,9 +47,9 @@ talosctl gen config cl01tl https://cl01tl-api.alexlebens.dev:6443 \
   --kubernetes-version v1.37.4 \
   --talos-version v1.14.6 \
   --config-patch @talos/patches/common.yaml \
-  --config-patch @talos/patches/common-nuc.yaml \
-  --config-patch @talos/patches/worker.yaml \
-  --config-patch @talos/patches/worker-nuc.yaml \
+  --config-patch @clusters/cl01tl/talos/patches/common.yaml \
+  --config-patch @talos/patches/rook-osd-node.yaml \
+  --config-patch @talos/patches/local-storage-node.yaml \
   --output-types worker \
   --output clusters/cl01tl/talos/generated/nuc-worker.yaml
 rm -f /tmp/cl01tl-secrets.yaml
