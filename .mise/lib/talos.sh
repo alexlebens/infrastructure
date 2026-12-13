@@ -183,6 +183,7 @@ talos_gen_config() {
   local profile="$1"
   local out_dir="$2"
   local dummy_mode="${3:-${TALOS_DUMMY_SECRETS:-false}}"
+  local node_name="${4:-}"
 
   local profile_type schematic
   profile_type="$(profile_field "$profile" type)"
@@ -210,10 +211,20 @@ talos_gen_config() {
     patch_args+=(--config-patch "@${installer_patch}")
   fi
 
+  local patch_specs=()
   local patch_spec patch_path
   local patch_idx=0
   while IFS= read -r patch_spec; do
-    [ -n "$patch_spec" ] || continue
+    [ -n "$patch_spec" ] && patch_specs+=("$patch_spec")
+  done < <(PROFILE="$profile" yq -r '.profiles[strenv(PROFILE)].patches[]? // ""' "$TALOS_INVENTORY")
+
+  if [ -n "$node_name" ]; then
+    while IFS= read -r patch_spec; do
+      [ -n "$patch_spec" ] && patch_specs+=("$patch_spec")
+    done < <(NODE="$node_name" yq -r '.nodes[strenv(NODE)].patches[]? // ""' "$TALOS_INVENTORY")
+  fi
+
+  for patch_spec in "${patch_specs[@]}"; do
     patch_path="$(talos_resolve_patch "$patch_spec")"
     if [[ "$patch_path" == *.sops.yaml ]] || [[ "$patch_path" == *.sops.yml ]]; then
       if [ "$dummy_mode" = "true" ]; then
@@ -227,9 +238,9 @@ talos_gen_config() {
     else
       patch_args+=(--config-patch "@${patch_path}")
     fi
-  done < <(PROFILE="$profile" yq -r '.profiles[strenv(PROFILE)].patches[]? // ""' "$TALOS_INVENTORY")
+  done
 
-  local out_file="${out_dir}/${profile}.yaml"
+  local out_file="${out_dir}/${node_name:-${profile}}.yaml"
   local gen_args=(
     "${CLUSTER_NAME}"
     "${CLUSTER_ENDPOINT}"

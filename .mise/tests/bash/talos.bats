@@ -67,6 +67,48 @@ EOF
   assert_failure
 }
 
+@test "talos_gen_config: appends per-node patches only for that node" {
+  cat <<'EOF' >"${FAKE_REPO}/talos/patches/common.yaml"
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: stable
+EOF
+  cat <<'EOF' >"${FAKE_REPO}/talos/patches/extra-node.yaml"
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: rbd
+EOF
+  cat <<'EOF' >"${FAKE_REPO}/clusters/cl02tl/talos/cluster.yaml"
+cluster:
+  name: cl02tl
+  endpoint: https://cl02tl-api.alexlebens.dev:6443
+  talos_version: v1.14.6
+  kubernetes_version: v1.37.4
+profiles:
+  rpi-controlplane:
+    type: controlplane
+    patches: [common]
+nodes:
+  talos-cp-1: { ip: 10.232.5.11, profile: rpi-controlplane, patches: [extra-node] }
+  talos-cp-2: { ip: 10.232.5.12, profile: rpi-controlplane }
+EOF
+
+  talos_require_cluster "cl02tl"
+  local out_dir="${BATS_TEST_TMPDIR}/out"
+
+  run talos_gen_config "rpi-controlplane" "$out_dir" "true" "talos-cp-1"
+  assert_success
+  assert_line "${out_dir}/talos-cp-1.yaml"
+  run grep -q "kind: KernelModuleConfig" "${out_dir}/talos-cp-1.yaml"
+  assert_success
+
+  run talos_gen_config "rpi-controlplane" "$out_dir" "true" "talos-cp-2"
+  assert_success
+  assert_line "${out_dir}/talos-cp-2.yaml"
+  run grep -q "kind: KernelModuleConfig" "${out_dir}/talos-cp-2.yaml"
+  assert_failure
+}
+
 @test "talos:cluster:apply: --help prints usage" {
   run "${MISE_TASKS_DIR}/talos/cluster/apply" --help
   assert_success

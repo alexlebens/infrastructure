@@ -58,7 +58,7 @@ step_validate() {
   # shellcheck disable=SC2064
   trap "rm -rf '${tmp_root}'" RETURN
 
-  local c profile out_dir
+  local c profile node patch_count out_dir
   for c in "${clusters[@]}"; do
     log_step "Validating Talos configuration for cluster '${c}'"
     talos_require_cluster "$c"
@@ -70,6 +70,16 @@ step_validate() {
       talos_gen_config "$profile" "$out_dir" "$DUMMY_MODE" >/dev/null
       command talosctl validate --config "${out_dir}/${profile}.yaml" --mode metal --strict
     done < <(yq -r '.profiles | keys | .[]' "$TALOS_INVENTORY")
+
+    while IFS= read -r node; do
+      [ -n "$node" ] || continue
+      patch_count="$(NODE="$node" yq -r '.nodes[strenv(NODE)].patches | length // 0' "$TALOS_INVENTORY")"
+      if (( patch_count > 0 )); then
+        log_info "Rendering and validating node '${node}' (per-node patches) ..."
+        talos_gen_config "$(node_field "$node" profile)" "$out_dir" "$DUMMY_MODE" "$node" >/dev/null
+        command talosctl validate --config "${out_dir}/${node}.yaml" --mode metal --strict
+      fi
+    done < <(all_nodes)
     log_divider
   done
 }
