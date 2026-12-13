@@ -14,6 +14,30 @@
 # BGP peering itself (FRR config upload on the UDM-Pro) is not supported by the provider.
 # ==============================================================================
 locals {
+  lan_networks = {
+    "Tengu" = {
+      vlan_id    = null
+      subnet     = "192.168.1.1/24"
+      dhcp_start = "192.168.1.6"
+      dhcp_stop  = "192.168.1.254"
+      dhcp_dns   = ["10.232.1.51", "10.232.1.52"]
+    }
+    "Kitsune" = {
+      vlan_id    = 2
+      subnet     = "10.230.0.1/24"
+      dhcp_start = "10.230.0.6"
+      dhcp_stop  = "10.230.0.254"
+      dhcp_dns   = ["10.232.1.51", "10.232.1.52"]
+    }
+    "Tanuki" = {
+      vlan_id    = 3
+      subnet     = "10.232.0.1/22"
+      dhcp_start = "10.232.0.100"
+      dhcp_stop  = "10.232.3.254"
+      dhcp_dns   = ["10.232.1.51", "10.232.1.52"]
+    }
+  }
+
   networks = {
     "cl01tl" = {
       vlan_id    = 4

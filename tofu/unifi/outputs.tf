@@ -8,3 +8,14 @@ output "networks" {
     }
   }
 }
+
+output "lan_networks" {
+  description = "Managed core LAN networks"
+  value = {
+    for k, v in unifi_network.lan : k => {
+      id      = v.id
+      vlan_id = v.vlan_id
+      subnet  = v.subnet
+    }
+  }
+}
