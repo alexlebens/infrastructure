@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#MISE description="Generate Talos machine config for a node or profile"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:config:gen [--dummy-secrets] <node|profile>"
+  echo "Renders the Talos machine config into clusters/<cluster>/talos/generated/."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+dummy_mode="${TALOS_DUMMY_SECRETS:-false}"
+target=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dummy-secrets)
+      dummy_mode="true"
+      shift
+      ;;
+    -*)
+      die "usage: talos:config:gen [--dummy-secrets] <node|profile>"
+      ;;
+    *)
+      [[ -z "$target" ]] || die "usage: talos:config:gen [--dummy-secrets] <node|profile>"
+      target="$1"
+      shift
+      ;;
+  esac
+done
+
+[[ -n "$target" ]] || die "usage: talos:config:gen [--dummy-secrets] <node|profile>"
+
+talos_require_cluster
+if [[ "$(profile_field "$target" type 2>/dev/null)" != "null" ]]; then
+  talos_gen_config "$target" "$TALOS_GEN_DIR" "$dummy_mode"
+else
+  name="$(node_field "$target" name)"
+  profile="$(node_field "$target" profile)"
+  talos_gen_config "$profile" "$TALOS_GEN_DIR" "$dummy_mode" "$name"
+fi

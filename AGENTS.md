@@ -2,8 +2,10 @@
 
 - **Git & Safety**: Read-only git (`status`, `diff`, `log`). Cluster access uses the read-only `agent-readonly@cl01tl`
   RBAC context (no mutations, `secrets`, or `pods/exec`); prompt the user to run mutating `kubectl` or host commands.
-- **GitOps & State**: Declarative edits only via `clusters/cl01tl/helm/` or `tofu/`. Never edit generated outputs
-  directly. Use `/workspace/tmp/` for scratch files.
+- **GitOps & State**: Declarative edits only via `clusters/<cluster>/helm/`, `clusters/<cluster>/talos/`, `talos/`, or
+  `tofu/`. Never edit generated outputs directly. Talos secrets (`*.sops.yaml`) are SOPS-encrypted with a host-only
+  `age` key; validate Talos configs in CI or the dev container with dummy secrets via `mise run check:talos`. Use
+  `/workspace/tmp/` for scratch files.
 - **Helm**: Scaffolding via `mise run new-chart <name> [ns]`; validate via `mise run check-chart <name>` (runs repos,
   build, lint, render, trivy, kubeconform). Use `bjw-s/app-template` v5 with chart alias matching `<app-name>`.
 - **Images**: Pin tag and digest (`<tag>@sha256:<hash>`); prefer Docker Hub; never `latest`.
@@ -13,7 +15,8 @@
   managed via OpenTofu in `tofu/harbor/locals.tf`. Never change them in the Harbor UI. Plan/apply run via
   `tofu-harbor-plan` and `tofu-harbor-apply` workflows. Registries and proxy-project retention rules are not managed.
 - **Conventions**: Consult `helm-chart-authoring` skill for ordering and modular refs (`databases-*`, `secrets-openbao`,
-  `storage-s3`, `auth-sso`).
+  `storage-s3`, `auth-sso`). Consult `.agents/rules/talos-core.md` and the `talos` skill for multi-cluster Talos
+  operations (`TALOS_CLUSTER=<cluster> mise run talos:*`).
 - **Documentation Sync**: Any addition, removal, or modification to applications, charts, hosts, schedules, or
   infrastructure configuration MUST be reflected in the sibling `docs/` repository (following
   `docs/.agents/rules/docs-core.md`).

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="Generate and apply Talos config to a node"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:apply <node> [--mode auto|no-reboot|reboot|staged]"
+  echo "Generates the node config, dry-runs a diff, applies it, and waits for node health."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:apply <node> [--mode auto|no-reboot|reboot|staged]}"
+shift || true
+mode="auto"
+[[ "${1:-}" == "--mode" ]] && mode="${2:?--mode needs a value}"
+
+talos_require_cluster
+tmp_dir="$(mktemp -d)"
+# shellcheck disable=SC2064
+trap "rm -rf '${tmp_dir}'" EXIT
+
+name="$(node_field "$node" name)"
+ip="$(node_field "$node" ip)"
+file="$(talos_gen_config "$(node_field "$node" profile)" "$tmp_dir" false "$name")"
+log "diff for $node ($ip)"
+talosctl apply-config -f "$file" -n "$ip" --dry-run
+log "applying (mode=$mode)"
+talosctl apply-config -f "$file" -n "$ip" --mode "$mode"
+mise run talos:node:health -- "$node" --wait

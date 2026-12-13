@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#MISE description="Validate Talos cluster configurations and scan for unencrypted secrets"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/log.sh
+source "${REPO_ROOT}/.mise/lib/log.sh"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+STEP="all"
+TARGET_CLUSTER=""
+DUMMY_MODE="true"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --step)
+      STEP="$2"
+      shift 2
+      ;;
+    --cluster)
+      TARGET_CLUSTER="$2"
+      shift 2
+      ;;
+    --real-secrets)
+      DUMMY_MODE="false"
+      shift
+      ;;
+    -h | --help)
+      echo "Usage: mise run check:talos [--step <validate|trivy|all>] [--cluster <name>] [--real-secrets]"
+      echo "Validates Talos cluster configs (with dummy secrets by default) and runs Trivy secret scans."
+      exit 0
+      ;;
+    *)
+      log_fatal "Unknown argument: $1"
+      ;;
+  esac
+done
+
+step_validate() {
+  local clusters=()
+  if [ -n "$TARGET_CLUSTER" ]; then
+    clusters+=("$TARGET_CLUSTER")
+  else
+    while IFS= read -r c; do
+      [ -n "$c" ] && clusters+=("$c")
+    done < <(talos_list_clusters)
+  fi
+
+  if [ ${#clusters[@]} -eq 0 ]; then
+    log_info "No Talos cluster.yaml files found under clusters/*/talos/; skipping validation."
+    return 0
+  fi
+
+  local tmp_root
+  tmp_root="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${tmp_root}'" RETURN
+
+  local c profile node patch_count out_dir
+  for c in "${clusters[@]}"; do
+    log_step "Validating Talos configuration for cluster '${c}'"
+    talos_require_cluster "$c"
+    out_dir="${tmp_root}/${c}"
+
+    while IFS= read -r profile; do
+      [ -n "$profile" ] || continue
+      log_info "Rendering and validating profile '${profile}' ..."
+      talos_gen_config "$profile" "$out_dir" "$DUMMY_MODE" >/dev/null
+      command talosctl validate --config "${out_dir}/${profile}.yaml" --mode metal --strict
+    done < <(yq -r '.profiles | keys | .[]' "$TALOS_INVENTORY")
+
+    while IFS= read -r node; do
+      [ -n "$node" ] || continue
+      patch_count="$(NODE="$node" yq -r '.nodes[strenv(NODE)].patches | length // 0' "$TALOS_INVENTORY")"
+      if (( patch_count > 0 )); then
+        log_info "Rendering and validating node '${node}' (per-node patches) ..."
+        talos_gen_config "$(node_field "$node" profile)" "$out_dir" "$DUMMY_MODE" "$node" >/dev/null
+        command talosctl validate --config "${out_dir}/${node}.yaml" --mode metal --strict
+      fi
+    done < <(all_nodes)
+    log_divider
+  done
+}
+
+step_trivy() {
+  local scan_dirs=()
+  [ -d "${REPO_ROOT}/talos" ] && scan_dirs+=("${REPO_ROOT}/talos")
+
+  local dir
+  for dir in "${REPO_ROOT}"/clusters/*/talos; do
+    [ -d "$dir" ] && scan_dirs+=("$dir")
+  done
+
+  if [ ${#scan_dirs[@]} -eq 0 ]; then
+    log_info "No Talos directories found to scan."
+    return 0
+  fi
+
+  log_step "Scanning Talos directories with Trivy for unencrypted secrets"
+  for dir in "${scan_dirs[@]}"; do
+    log_info "Scanning ${dir} ..."
+    trivy fs --scanners secret --exit-code 1 "$dir"
+  done
+}
+
+case "${STEP}" in
+  validate)
+    step_validate
+    ;;
+  trivy)
+    step_trivy
+    ;;
+  all)
+    step_validate
+    step_trivy
+    log_success "All Talos checks passed!"
+    ;;
+  *)
+    log_fatal "Unknown step '${STEP}'. Valid steps: validate, trivy, all."
+    ;;
+esac

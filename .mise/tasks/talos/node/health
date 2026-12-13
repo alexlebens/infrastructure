@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+#MISE description="Check health of a single Talos node"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:health <node> [--wait] [--timeout <dur>]"
+  echo "Checks cluster health for controlplane nodes or kubelet + Ready status for workers."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+main() {
+  local wait_mode=false timeout="" node="" name ip role extra=() ready
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --wait)
+        wait_mode=true
+        shift
+        ;;
+      --timeout)
+        [[ $# -ge 2 ]] || die "--timeout requires a duration (e.g. 10m, 30s)"
+        timeout="$2"
+        shift 2
+        ;;
+      -*)
+        die "usage: talos:node:health <node> [--wait] [--timeout <dur>]"
+        ;;
+      *)
+        [[ -z "$node" ]] || die "usage: talos:node:health <node> [--wait] [--timeout <dur>]"
+        node="$1"
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$node" ]] || die "usage: talos:node:health <node> [--wait] [--timeout <dur>]"
+
+  talos_require_cluster
+  name="$(node_field "$node" name)"
+  ip="$(node_field "$node" ip)"
+  role="$(node_role "$node")"
+
+  if [[ "$role" == "controlplane" ]]; then
+    [[ "$wait_mode" == true ]] && extra+=(--wait)
+    [[ -n "$timeout" ]] && extra+=(--timeout "$timeout")
+    mise run talos:cluster:health -- ${extra[@]+"${extra[@]}"} "$ip"
+  else
+    log "checking worker node $name ($ip)"
+    talosctl -n "$ip" service kubelet >/dev/null
+    if [[ "$wait_mode" == true ]]; then
+      kubectl wait --for=condition=Ready "node/$name" --timeout="${timeout:-10m}" >/dev/null
+    else
+      ready="$(kubectl get node "$name" -o json | jq -r '([.status.conditions[]? | select(.type == "Ready") | .status] | first) // "Unknown"')"
+      [[ "$ready" == "True" ]] || die "node $name is not ready (Ready=$ready)"
+    fi
+    log "worker node $name ($ip) is healthy"
+  fi
+}
+
+main "$@"

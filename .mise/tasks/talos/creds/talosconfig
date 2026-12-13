@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+#MISE description="Regenerate talosconfig from SOPS-encrypted secrets and merge into ~/.talos/config"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:creds:talosconfig [--output <path>]"
+  echo "Decrypts secrets.sops.yaml, generates talosconfig, and merges into ~/.talos/config (or writes to --output)."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+out_path=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output | -o)
+      [[ $# -ge 2 ]] || die "--output requires a file path"
+      out_path="$2"
+      shift 2
+      ;;
+    *)
+      die "usage: talos:creds:talosconfig [--output <path>]"
+      ;;
+  esac
+done
+
+talos_require_cluster
+tmp_dir="$(mktemp -d)"
+# shellcheck disable=SC2064
+trap "rm -rf '${tmp_dir}'" EXIT
+
+secrets_file="${tmp_dir}/secrets.yaml"
+talos_resolve_secrets "$secrets_file" false
+
+generated_cfg="${tmp_dir}/talosconfig"
+command talosctl gen config \
+  --with-secrets "$secrets_file" \
+  --output-types talosconfig \
+  --output "$generated_cfg" \
+  --force \
+  "$CLUSTER_NAME" "$CLUSTER_ENDPOINT" >/dev/null
+
+if [[ -n "$out_path" ]]; then
+  cp "$generated_cfg" "$out_path"
+  chmod 600 "$out_path"
+  log "wrote talosconfig to ${out_path}"
+else
+  command talosctl config merge "$generated_cfg"
+  log "merged talosconfig context '${TALOS_CONTEXT}' into ~/.talos/config"
+fi

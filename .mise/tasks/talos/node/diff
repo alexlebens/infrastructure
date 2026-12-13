@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Dry-run Talos apply-config for a node"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:diff <node>"
+  echo "Renders the node config and runs talosctl apply-config --dry-run."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:diff <node>}"
+
+talos_require_cluster
+tmp_dir="$(mktemp -d)"
+# shellcheck disable=SC2064
+trap "rm -rf '${tmp_dir}'" EXIT
+
+name="$(node_field "$node" name)"
+file="$(talos_gen_config "$(node_field "$node" profile)" "$tmp_dir" false "$name")"
+talosctl apply-config -f "$file" -n "$(node_field "$node" ip)" --dry-run

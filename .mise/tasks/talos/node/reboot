@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Reboot a Talos node and wait for health"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:reboot <node>"
+  echo "Pre-evicts CNPG primaries (when enabled) and HA singletons on workers, reboots, and waits for health."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:reboot <node>}"
+
+talos_require_cluster
+name="$(node_field "$node" name)"
+ip="$(node_field "$node" ip)"
+if [[ "$(node_role "$node")" == "worker" ]]; then
+  if has_workload_check cnpg; then
+    mise run talos:node:promote-primaries "$name"
+  fi
+  mise run talos:node:evict-singletons "$name"
+fi
+log "rebooting $node ($ip)"
+talosctl reboot -n "$ip" --wait
+mise run talos:node:health -- "$node" --wait

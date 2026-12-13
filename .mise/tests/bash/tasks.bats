@@ -30,6 +30,12 @@ setup() {
   assert_output --partial "Usage: mise run check:python"
 }
 
+@test "check:talos: --help prints usage" {
+  run "${MISE_TASKS_DIR}/check/talos" --help
+  assert_success
+  assert_output --partial "Usage: mise run check:talos"
+}
+
 @test "check:tofu: --help prints usage" {
   run "${MISE_TASKS_DIR}/check/tofu" --help
   assert_success

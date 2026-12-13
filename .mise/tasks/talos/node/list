@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#MISE description="List Talos cluster node inventory with live versions"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:list"
+  echo "Lists nodes from clusters/<cluster>/talos/cluster.yaml with live Talos and kubelet versions."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+talos_require_cluster
+printf '%-16s %-14s %-18s %-10s %s\n' NODE IP PROFILE TALOS KUBELET
+for n in $(all_nodes); do
+  ip="$(node_field "$n" ip)"
+  tv="$(talosctl -n "$ip" version 2>/dev/null | awk '/Server:/{s=1} s&&/Tag:/{print $2; exit}')"
+  kv="$(kubectl get node "$n" -o jsonpath='{.status.nodeInfo.kubeletVersion}' 2>/dev/null || true)"
+  printf '%-16s %-14s %-18s %-10s %s\n' "$n" "$ip" "$(node_field "$n" profile)" "${tv:-?}" "${kv:-?}"
+done

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#MISE description="Promote CloudNativePG primaries off a node and wait for switchover"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:promote-primaries <node>"
+  echo "Promotes CNPG replicas off the target node and waits for all clusters to report healthy."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:promote-primaries <node>}"
+
+talos_require_cluster
+name="$(node_field "$node" name)"
+
+primaries="$(kubectl get pods -A -l cnpg.io/instanceRole=primary --field-selector "spec.nodeName=${name}" -o json |
+  jq -r '.items[] | [.metadata.namespace, (.metadata.labels["cnpg.io/cluster"] // ""), .metadata.name] | @tsv')"
+if [[ -z "$primaries" ]]; then
+  log "no CNPG primaries on ${name}"
+  exit 0
+fi
+
+replicas_json="$(kubectl get pods -A -l cnpg.io/instanceRole=replica -o json)"
+while IFS=$'\t' read -r ns cluster pod; do
+  [[ -n "$cluster" ]] || die "CNPG primary pod ${ns}/${pod} is missing cnpg.io/cluster label"
+  target="$(jq -r --arg ns "$ns" --arg cluster "$cluster" --arg node "$name" '
+    [.items[] | select(
+      .metadata.namespace == $ns and
+      (.metadata.labels["cnpg.io/cluster"] // "") == $cluster and
+      .spec.nodeName != $node and
+      .status.phase == "Running" and
+      ((.status.conditions // []) | any(.type == "Ready" and .status == "True"))
+    ) | .metadata.name] | first // empty
+  ' <<<"$replicas_json")"
+  [[ -n "$target" ]] || die "no ready CNPG replica off ${name} for ${ns}/${cluster}"
+  log "promoting CNPG primary ${ns}/${cluster}: ${pod} -> ${target} (off ${name})"
+  kubectl cnpg promote -n "$ns" "$cluster" "$target"
+done <<<"$primaries"
+
+deadline=$(( $(date +%s) + 300 ))
+while true; do
+  remaining="$(kubectl get pods -A -l cnpg.io/instanceRole=primary --field-selector "spec.nodeName=${name}" -o json |
+    jq -r '.items | length')"
+  unhealthy="$(kubectl get clusters.postgresql.cnpg.io -A -o json |
+    jq -r '[.items[] | select((.status.phase // "") != "Cluster in healthy state" or (.status.readyInstances // 0) != (.spec.instances // 0))] | length')"
+  if (( remaining == 0 && unhealthy == 0 )); then
+    log "all CNPG primaries moved off ${name} and clusters healthy"
+    exit 0
+  fi
+  (( $(date +%s) < deadline )) || die "timed out waiting for CNPG primaries to move off ${name} (remaining=${remaining}, unhealthy=${unhealthy})"
+  sleep 5
+done

@@ -74,3 +74,45 @@ exit 0
   assert_success
   assert_output "apps/v1,batch/v1,monitoring.coreos.com/v1/Prometheus,monitoring.coreos.com/v1/ServiceMonitor,v1"
 }
+
+@test "k8s_kubectl: passes explicit KUBE_CONTEXT as --context" {
+  KUBE_CONTEXT="admin@cl02tl" run k8s_kubectl get pods
+  assert_success
+  assert_equal "$(tail -n 1 "${KUBECTL_LOG}")" "--context admin@cl02tl get pods"
+}
+
+@test "k8s_kubectl: resolves kube_context from cluster.yaml when present in kubeconfig" {
+  local fake_repo="${BATS_TEST_TMPDIR}/repo"
+  mkdir -p "${fake_repo}/clusters/cl02tl/talos"
+  printf 'cluster:\n  kube_context: admin@cl02tl\n' > "${fake_repo}/clusters/cl02tl/talos/cluster.yaml"
+
+  _stub kubectl '
+echo "$*" >> "${KUBECTL_LOG}"
+if [[ "$1" == "config" && "$2" == "get-contexts" ]]; then
+  printf "admin@cl01tl\nadmin@cl02tl\n"
+fi
+exit 0
+'
+
+  REPO_ROOT="${fake_repo}" CLUSTER="cl02tl" KUBE_CONTEXT="" run k8s_kubectl get nodes
+  assert_success
+  assert_equal "$(tail -n 1 "${KUBECTL_LOG}")" "--context admin@cl02tl get nodes"
+}
+
+@test "k8s_kubectl: falls back to bare kubectl when cluster.yaml context is absent from kubeconfig" {
+  local fake_repo="${BATS_TEST_TMPDIR}/repo"
+  mkdir -p "${fake_repo}/clusters/cl02tl/talos"
+  printf 'cluster:\n  kube_context: admin@cl02tl\n' > "${fake_repo}/clusters/cl02tl/talos/cluster.yaml"
+
+  _stub kubectl '
+echo "$*" >> "${KUBECTL_LOG}"
+if [[ "$1" == "config" && "$2" == "get-contexts" ]]; then
+  printf "agent-readonly@cl01tl\n"
+fi
+exit 0
+'
+
+  REPO_ROOT="${fake_repo}" CLUSTER="cl02tl" KUBE_CONTEXT="" run k8s_kubectl get nodes
+  assert_success
+  assert_equal "$(tail -n 1 "${KUBECTL_LOG}")" "get nodes"
+}
