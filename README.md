@@ -54,8 +54,11 @@ infrastructure/
 │   └── tests/       # BATS and pytest test suites for .mise tasks & libraries
 ├── clusters/
 │   └── cl01tl/
-│       └── helm/    # Helm charts and values files for Kubernetes workloads
+│       ├── helm/    # Helm charts and values files for Kubernetes workloads
+│       └── talos/   # Cluster-specific Talos inventory, SOPS secrets, and patches
 ├── hosts/           # Host-level services and compose configurations per node
+├── talos/           # Shared Talos fleet patches and Image Factory schematics
+├── tofu/            # OpenTofu configurations (buckets, harbor, unifi)
 ├── mise.toml        # Tool versions and mise task definitions
 └── renovate.json    # Renovate bot configuration and schedule rules
 ```
@@ -65,6 +68,8 @@ infrastructure/
 - **`test-chart.yaml`**: Validates modified Helm charts using `helm lint`, `kubeconform`, server-side `kubectl` schema
   validation, ArgoCD live diffing, Trivy security auditing, and in-chart script/unit testing.
 - **`test-docker.yaml`**: Validates Docker Compose files across hosts using Compose linter and formatting checks.
+- **`test-talos.yaml`**: Validates Talos cluster configurations (with ephemeral dummy secrets) and runs Trivy secret
+  scans.
 - **`render-manifests.yaml`**: Renders changed Helm charts into raw Kubernetes manifests on the `manifests` branch and
   manages automated sync Pull Requests.
 - **`rebalance-backup-schedules.yaml`**: Automatically staggers VolSync PVC backup snapshots and CloudNativePG backup

@@ -109,6 +109,18 @@ EOF
   assert_output --partial "Usage: mise run talos:config:validate"
 }
 
+@test "talos:creds:kubeconfig: --help prints usage" {
+  run "${MISE_TASKS_DIR}/talos/creds/kubeconfig" --help
+  assert_success
+  assert_output --partial "Usage: TALOS_CLUSTER=<cluster> mise run talos:creds:kubeconfig"
+}
+
+@test "talos:creds:talosconfig: --help prints usage" {
+  run "${MISE_TASKS_DIR}/talos/creds/talosconfig" --help
+  assert_success
+  assert_output --partial "Usage: TALOS_CLUSTER=<cluster> mise run talos:creds:talosconfig"
+}
+
 @test "talos:node:apply: --help prints usage" {
   run "${MISE_TASKS_DIR}/talos/node/apply" --help
   assert_success

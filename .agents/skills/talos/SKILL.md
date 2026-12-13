@@ -22,6 +22,7 @@ Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` (it never default
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Validate all clusters (dummy secrets + Trivy) | `mise run check:talos` / `mise run talos:config:validate`                                                                                         |
 | Render config locally                         | `TALOS_CLUSTER=<cluster> mise run talos:config:gen [--dummy-secrets] <node\|profile>`                                                             |
+| Clean generated configs                       | `mise run talos:config:clean`                                                                                                                     |
 | Versions per node                             | `TALOS_CLUSTER=<cluster> mise run talos:node:list`                                                                                                |
 | Preview config change                         | `TALOS_CLUSTER=<cluster> mise run talos:node:diff <node>`                                                                                         |
 | Apply config                                  | `TALOS_CLUSTER=<cluster> mise run talos:node:apply <node> [--mode no-reboot\|staged\|reboot]`                                                     |
@@ -32,6 +33,7 @@ Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` (it never default
 | Image upgrade (all, rolling)                  | `TALOS_CLUSTER=<cluster> mise run talos:cluster:upgrade`                                                                                          |
 | K8s upgrade                                   | `TALOS_CLUSTER=<cluster> mise run talos:cluster:upgrade-k8s` (dry-run), then `--apply`                                                            |
 | Health (cluster / workloads)                  | `TALOS_CLUSTER=<cluster> mise run talos:cluster:health [-- --wait]`, `TALOS_CLUSTER=<cluster> mise run talos:cluster:workload-health [-- --wait]` |
+| Regenerate creds                              | `TALOS_CLUSTER=<cluster> mise run talos:creds:talosconfig`, `TALOS_CLUSTER=<cluster> mise run talos:creds:kubeconfig`                             |
 
 ## Version bump runbook
 
