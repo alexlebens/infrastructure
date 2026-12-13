@@ -33,3 +33,41 @@ resource "unifi_network" "this" {
 
   igmp_snooping = false
 }
+
+import {
+  to = unifi_network.lan["Tengu"]
+  id = "0ea99763-3a59-424e-9e8f-c99ced245bdb"
+}
+
+import {
+  to = unifi_network.lan["Kitsune"]
+  id = "1c7f2931-8ed1-45f0-a205-905755f74778"
+}
+
+import {
+  to = unifi_network.lan["Tanuki"]
+  id = "deba63a6-3044-4a16-a40d-dc912e45373d"
+}
+
+resource "unifi_network" "lan" {
+  for_each = local.lan_networks
+
+  name    = each.key
+  purpose = "corporate"
+
+  vlan_id = each.value.vlan_id
+  subnet  = each.value.subnet
+
+  dhcp_enabled = true
+  dhcp_start   = each.value.dhcp_start
+  dhcp_stop    = each.value.dhcp_stop
+  dhcp_dns     = each.value.dhcp_dns
+
+  dhcpd_boot_enabled = false
+  igmp_snooping      = false
+  multicast_dns      = true
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
