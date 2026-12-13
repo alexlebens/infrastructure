@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Upgrade Kubernetes on a Talos cluster (dry-run unless --apply)"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:cluster:upgrade-k8s [--apply]"
+  echo "Dry-runs talosctl upgrade-k8s by default; pass --apply to execute with pre/post health checks."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+talos_require_cluster
+cp_ips="$(role_ips controlplane)"
+cp_ip="${cp_ips%%,*}"
+[[ -n "$cp_ip" ]] || die "no controlplane nodes found in ${TALOS_INVENTORY}"
+
+if [[ "${1:-}" == "--apply" ]]; then
+  mise run talos:cluster:health
+  mise run talos:cluster:workload-health
+  talosctl upgrade-k8s -n "$cp_ip" --to "${KUBERNETES_VERSION#v}"
+  mise run talos:cluster:health -- --wait "$cp_ip"
+  mise run talos:cluster:workload-health -- --wait
+else
+  talosctl upgrade-k8s -n "$cp_ip" --to "${KUBERNETES_VERSION#v}" --dry-run
+fi

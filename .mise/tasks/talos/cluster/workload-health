@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+#MISE description="Check health of critical cluster workloads configured in cluster.yaml"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:cluster:workload-health [--wait] [--timeout <sec>]"
+  echo "Checks health of workloads listed in cluster.workload_checks (defaults to pods)."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+report_list_check() {
+  local label="$1" detail="$2" bad="$3"
+  if [[ -z "$bad" ]]; then
+    echo "  ${label}: OK (${detail})"
+    return 0
+  fi
+  echo "  ${label}: FAIL (${detail}):"
+  while IFS= read -r line; do echo "    - $line"; done <<<"$bad"
+  return 1
+}
+
+check_ceph() {
+  local raw parsed ok summary
+  if ! raw="$(kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph status -f json 2>&1)"; then
+    echo "  rook-ceph: FAIL (${raw//$'\n'/ })"
+    return 1
+  fi
+  if ! parsed="$(jq -r '
+    {
+      status: (.health.status // "UNKNOWN"),
+      q: (.quorum | length),
+      m: (.monmap.num_mons // 0),
+      up: (.osdmap.num_up_osds // 0),
+      in: (.osdmap.num_in_osds // 0),
+      tot: (.osdmap.num_osds // 0),
+      clean: (([.pgmap.pgs_by_state[]? | select((.state_name | split("+")) | (contains(["active", "clean"]) and ((contains(["degraded"]) or contains(["undersized"]) or contains(["recovering"]) or contains(["backfilling"]) or contains(["remapped"]) or contains(["incomplete"]) or contains(["stale"]) or contains(["down"])) | not))) | .count] | add) // 0),
+      pgs: (.pgmap.num_pgs // 0)
+    } |
+    (
+      if (.status == "HEALTH_OK" and .q == .m and .m > 0 and .up == .tot and .in == .tot and .tot > 0 and .clean == .pgs)
+      then "true" else "false" end
+    ) + "\t" +
+    "\(.status), mons \(.q)/\(.m), osds \(.up)/\(.in)/\(.tot) up/in/total, pgs \(.clean)/\(.pgs) active+clean"
+  ' <<<"$raw" 2>&1)"; then
+    echo "  rook-ceph: FAIL (parse error: ${parsed//$'\n'/ })"
+    return 1
+  fi
+  ok="${parsed%%$'\t'*}"
+  summary="${parsed#*$'\t'}"
+  if [[ "$ok" == "true" ]]; then
+    echo "  rook-ceph: OK ($summary)"
+    return 0
+  fi
+  echo "  rook-ceph: FAIL ($summary)"
+  return 1
+}
+
+check_cnpg() {
+  local raw total bad
+  if ! raw="$(kubectl get clusters.postgresql.cnpg.io -A -o json 2>&1)"; then
+    echo "  cnpg: FAIL (${raw//$'\n'/ })"
+    return 1
+  fi
+  total="$(jq -r '.items | length' <<<"$raw")"
+  bad="$(jq -r '
+    .items[] |
+    select((.status.phase // "") != "Cluster in healthy state" or (.status.readyInstances // 0) != (.spec.instances // 0)) |
+    "\(.metadata.namespace)/\(.metadata.name) (phase=\(.status.phase // "unknown"), ready=\(.status.readyInstances // 0)/\(.spec.instances // 0))"
+  ' <<<"$raw")"
+  report_list_check "cnpg" "${total} clusters" "$bad"
+}
+
+check_garage() {
+  local raw total bad
+  if ! raw="$(kubectl get garageclusters.garage.rajsingh.info -A -o json 2>&1)"; then
+    echo "  garage: FAIL (${raw//$'\n'/ })"
+    return 1
+  fi
+  total="$(jq -r '.items | length' <<<"$raw")"
+  bad="$(jq -r '
+    .items[] |
+    select(
+      (.status.health.healthy // false) != true or
+      (.status.health.storageNodesOk // 0) != (.status.health.storageNodes // 0) or
+      (.status.health.partitionsAllOk // 0) != (.status.health.partitions // 0) or
+      (.status.readyReplicas // 0) != (.status.replicas // 0) or
+      (.status.blockErrors // 0) != 0
+    ) |
+    "\(.metadata.namespace)/\(.metadata.name) (healthy=\(.status.health.healthy // false), nodes=\(.status.health.storageNodesOk // 0)/\(.status.health.storageNodes // 0), partitions=\(.status.health.partitionsAllOk // 0)/\(.status.health.partitions // 0), replicas=\(.status.readyReplicas // 0)/\(.status.replicas // 0), blockErrors=\(.status.blockErrors // 0))"
+  ' <<<"$raw")"
+  report_list_check "garage" "${total} clusters" "$bad"
+}
+
+check_openbao() {
+  local raw desired ready
+  if ! raw="$(kubectl -n openbao get sts openbao -o json 2>&1)"; then
+    echo "  openbao: FAIL (${raw//$'\n'/ })"
+    return 1
+  fi
+  desired="$(jq -r '.spec.replicas // 0' <<<"$raw")"
+  ready="$(jq -r '.status.readyReplicas // 0' <<<"$raw")"
+  if (( desired > 0 && ready == desired )); then
+    echo "  openbao: OK (${ready}/${desired} replicas ready)"
+    return 0
+  fi
+  echo "  openbao: FAIL (${ready}/${desired} replicas ready)"
+  return 1
+}
+
+check_pods() {
+  local raw bad count
+  if ! raw="$(kubectl get pods -A -o json 2>&1)"; then
+    echo "  pods: FAIL (${raw//$'\n'/ })"
+    return 1
+  fi
+  bad="$(jq -r '
+    .items[] |
+    select(
+      (.status.phase != "Running" and .status.phase != "Succeeded") or
+      (.status.phase == "Running" and ((.status.conditions // []) | any(.type == "Ready" and .status != "True")))
+    ) |
+    "\(.metadata.namespace)/\(.metadata.name) (\(.status.phase // "Unknown"))"
+  ' <<<"$raw")"
+  if [[ -z "$bad" ]]; then
+    report_list_check "pods" "all Running+Ready or Succeeded" ""
+    return 0
+  fi
+  count="$(wc -l <<<"$bad" | tr -d ' ')"
+  report_list_check "pods" "${count} unhealthy" "$bad"
+}
+
+run_checks() {
+  local rc=0 chk
+  local checks=()
+  while IFS= read -r chk; do
+    [ -n "$chk" ] && checks+=("$chk")
+  done < <(yq -r '.cluster.workload_checks[]? // ""' "$TALOS_INVENTORY")
+
+  if [ ${#checks[@]} -eq 0 ]; then
+    checks=("pods")
+  fi
+
+  for chk in "${checks[@]}"; do
+    case "$chk" in
+      ceph) check_ceph || rc=1 ;;
+      cnpg) check_cnpg || rc=1 ;;
+      garage) check_garage || rc=1 ;;
+      openbao) check_openbao || rc=1 ;;
+      pods) check_pods || rc=1 ;;
+      *)
+        echo "  ${chk}: FAIL (unknown workload check in ${TALOS_INVENTORY})" >&2
+        rc=1
+        ;;
+    esac
+  done
+  return "$rc"
+}
+
+main() {
+  local wait_mode=false timeout=600 deadline attempt=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --wait)
+        wait_mode=true
+        shift
+        ;;
+      --timeout)
+        [[ $# -ge 2 ]] || die "--timeout requires a value in seconds"
+        timeout="$2"
+        [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout must be an integer (seconds)"
+        shift 2
+        ;;
+      *)
+        die "usage: talos:cluster:workload-health [--wait] [--timeout <sec>]"
+        ;;
+    esac
+  done
+
+  talos_require_cluster
+
+  deadline=$(( $(date +%s) + timeout ))
+  while true; do
+    if [[ "$wait_mode" == true ]]; then
+      log "workload health check (${TALOS_CLUSTER}, attempt ${attempt})"
+    else
+      log "workload health check (${TALOS_CLUSTER})"
+    fi
+    if run_checks; then
+      log "all workload health checks passed"
+      exit 0
+    fi
+    if [[ "$wait_mode" != true ]] || (( $(date +%s) >= deadline )); then
+      die "one or more workload health checks failed"
+    fi
+    log "waiting 10s before retry..."
+    sleep 10
+    attempt=$((attempt + 1))
+  done
+}
+
+main "$@"

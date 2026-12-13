@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#MISE description="Run talosctl and node health checks against a Talos cluster"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:cluster:health [--wait] [--timeout <dur>] [node]"
+  echo "Runs talosctl health and verifies Kubernetes nodes are Ready."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+main() {
+  local wait_mode=false timeout="" node="" cp_ips worker_ips args=() talos_timeout not_ready
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --wait)
+        wait_mode=true
+        shift
+        ;;
+      --timeout)
+        [[ $# -ge 2 ]] || die "--timeout requires a duration (e.g. 10m, 30s)"
+        timeout="$2"
+        shift 2
+        ;;
+      -*)
+        die "usage: talos:cluster:health [--wait] [--timeout <dur>] [node]"
+        ;;
+      *)
+        [[ -z "$node" ]] || die "usage: talos:cluster:health [--wait] [--timeout <dur>] [node]"
+        node="$1"
+        shift
+        ;;
+    esac
+  done
+
+  talos_require_cluster
+
+  if [[ "$wait_mode" == true ]]; then
+    talos_timeout="${timeout:-10m}"
+  else
+    talos_timeout="${timeout:-15s}"
+  fi
+
+  cp_ips="$(role_ips controlplane)"
+  worker_ips="$(role_ips worker)"
+  [[ -n "$node" ]] || node="${cp_ips%%,*}"
+  [[ -n "$cp_ips" ]] && args+=(--control-plane-nodes "$cp_ips")
+  [[ -n "$worker_ips" ]] && args+=(--worker-nodes "$worker_ips")
+
+  log "cluster health check (${TALOS_CLUSTER}, timeout=${talos_timeout})"
+  talosctl health -n "$node" ${args[@]+"${args[@]}"} --wait-timeout "$talos_timeout"
+
+  if [[ "$wait_mode" == true ]]; then
+    kubectl wait --for=condition=Ready --all nodes --timeout="$talos_timeout" >/dev/null
+  else
+    not_ready="$(kubectl get nodes -o json | jq -r '.items[] | select(((.status.conditions // []) | any(.type == "Ready" and .status == "True")) | not) | .metadata.name')"
+    [[ -z "$not_ready" ]] || die "nodes not ready: ${not_ready//$'\n'/, }"
+  fi
+}
+
+main "$@"

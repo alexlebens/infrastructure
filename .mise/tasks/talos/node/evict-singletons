@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#MISE description="Pre-evict HA-labeled singleton pods off a worker node and wait for them to become Ready elsewhere"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:evict-singletons <node>"
+  echo "Cordons the node, deletes ha-pre-evict=true pods, and waits for them to become Ready elsewhere."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:evict-singletons <node>}"
+
+talos_require_cluster
+name="$(node_field "$node" name)"
+
+pods="$(kubectl get pods -A -l homelab.alexlebens.dev/ha-pre-evict=true --field-selector "spec.nodeName=${name}" -o json |
+  jq -r '.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed") | [.metadata.namespace, .metadata.name, (.metadata.ownerReferences[0].kind // ""), (.metadata.ownerReferences[0].name // "")] | @tsv')"
+if [[ -z "$pods" ]]; then
+  log "no pre-evict singletons on ${name}"
+  exit 0
+fi
+
+was_unschedulable="$(kubectl get node "$name" -o jsonpath='{.spec.unschedulable}')"
+cleanup() {
+  log "uncordoning ${name}"
+  kubectl uncordon "$name" || true
+}
+if [[ "$was_unschedulable" != "true" ]]; then
+  log "cordoning ${name} before singleton pre-eviction"
+  kubectl cordon "$name"
+  trap cleanup EXIT
+fi
+
+workloads=()
+while IFS=$'\t' read -r ns pod owner_kind owner_name; do
+  if [[ "$owner_kind" == "ReplicaSet" && -n "$owner_name" ]]; then
+    deploy="$(kubectl -n "$ns" get rs "$owner_name" -o jsonpath='{.metadata.ownerReferences[0].name}')"
+    if [[ -n "$deploy" ]]; then
+      workloads+=("${ns}"$'\t'"Deployment"$'\t'"${deploy}")
+    fi
+  elif [[ "$owner_kind" == "StatefulSet" && -n "$owner_name" ]]; then
+    workloads+=("${ns}"$'\t'"StatefulSet"$'\t'"${owner_name}")
+  fi
+  log "evicting singleton ${ns}/${pod} off ${name}"
+  kubectl -n "$ns" delete pod "$pod" --wait=true --timeout=60s
+done <<<"$pods"
+
+deadline=$(( $(date +%s) + 180 ))
+while true; do
+  remaining="$(kubectl get pods -A -l homelab.alexlebens.dev/ha-pre-evict=true --field-selector "spec.nodeName=${name}" -o json |
+    jq -r '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")] | length')"
+
+  not_ready=0
+  if (( remaining == 0 )); then
+    labeled_json="$(kubectl get pods -A -l homelab.alexlebens.dev/ha-pre-evict=true -o json)"
+    for entry in "${workloads[@]}"; do
+      IFS=$'\t' read -r w_ns w_kind w_name <<<"$entry"
+      w_json="$(kubectl -n "$w_ns" get "$w_kind" "$w_name" -o json)"
+      desired="$(jq -r '.spec.replicas // 1' <<<"$w_json")"
+      ready="$(jq -r '.status.readyReplicas // 0' <<<"$w_json")"
+      pod_ready="$(jq -r --arg ns "$w_ns" --arg node "$name" '
+        [.items[] | select(
+          .metadata.namespace == $ns and
+          .spec.nodeName != $node and
+          .status.phase == "Running" and
+          ((.status.conditions // []) | any(.type == "Ready" and .status == "True"))
+        )] | length
+      ' <<<"$labeled_json")"
+      if (( ready < desired || pod_ready < 1 )); then
+        not_ready=$((not_ready + 1))
+      fi
+    done
+  fi
+
+  if (( remaining == 0 && not_ready == 0 )); then
+    log "all pre-evict singletons moved off ${name} and Ready"
+    exit 0
+  fi
+  (( $(date +%s) < deadline )) || die "timed out waiting for pre-evict singletons off ${name} (remaining=${remaining}, not_ready=${not_ready})"
+  sleep 2
+done

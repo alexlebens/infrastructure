@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="Upgrade Talos image on a node and wait for health"
+set -euo pipefail
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: TALOS_CLUSTER=<cluster> mise run talos:node:upgrade <node>"
+  echo "Runs pre-checks, drains workers (CNPG + HA singletons), upgrades Talos, and waits for health."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/talos.sh
+source "${REPO_ROOT}/.mise/lib/talos.sh"
+
+node="${1:?usage: talos:node:upgrade <node>}"
+
+talos_require_cluster
+name="$(node_field "$node" name)"
+ip="$(node_field "$node" ip)"
+image="$(installer_image "$(node_field "$node" profile)")"
+mise run talos:cluster:health
+mise run talos:cluster:workload-health
+if [[ "$(node_role "$node")" == "worker" ]]; then
+  if has_workload_check cnpg; then
+    mise run talos:node:promote-primaries "$name"
+  fi
+  mise run talos:node:evict-singletons "$name"
+fi
+log "upgrading $name ($ip) to $image"
+talosctl upgrade -n "$ip" --image "$image" --drain=false --wait
+mise run talos:node:health -- "$node" --wait
+mise run talos:cluster:workload-health -- --wait

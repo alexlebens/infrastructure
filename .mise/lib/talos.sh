@@ -9,6 +9,15 @@ TALOS_PATCHES_DIR="${TALOS_SHARED_DIR}/patches"
 TALOS_SCHEMATICS_DIR="${TALOS_SHARED_DIR}/schematics"
 export TALOS_SHARED_DIR TALOS_PATCHES_DIR TALOS_SCHEMATICS_DIR
 
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+log() {
+  echo "==> $*"
+}
+
 talos_list_clusters() {
   local manifest
   local clusters=()
@@ -49,6 +58,52 @@ talos_require_cluster() {
 
   export TALOS_CLUSTER TALOS_CLUSTER_DIR TALOS_INVENTORY TALOS_GEN_DIR
   export CLUSTER_NAME CLUSTER_ENDPOINT TALOS_VERSION KUBERNETES_VERSION TALOS_CONTEXT KUBE_CONTEXT
+}
+
+profile_field() {
+  PROFILE="$1" yq -r ".profiles[strenv(PROFILE)].${2}" "$TALOS_INVENTORY"
+}
+
+node_field() {
+  local key="$1" field="$2" name
+  name="$(NODE="$key" yq -r '.nodes | to_entries[] | select(.key == strenv(NODE) or .value.ip == strenv(NODE)) | .key' "$TALOS_INVENTORY" | head -n1)"
+  [[ -n "$name" ]] || die "unknown node '$key' (see ${TALOS_INVENTORY})"
+  case "$field" in
+    name) echo "$name" ;;
+    ip | profile) NODE="$name" yq -r ".nodes[strenv(NODE)].${field}" "$TALOS_INVENTORY" ;;
+    *) die "unknown node_field '$field'" ;;
+  esac
+}
+
+all_nodes() {
+  yq -r '.nodes | keys | .[]' "$TALOS_INVENTORY"
+}
+
+role_ips() {
+  # shellcheck disable=SC2016
+  ROLE="$1" yq -r '
+    .profiles as $p |
+    [.nodes[] | select($p[.profile].type == strenv(ROLE)) | .ip] | join(",")
+  ' "$TALOS_INVENTORY"
+}
+
+node_role() {
+  profile_field "$(node_field "$1" profile)" type
+}
+
+installer_image() {
+  echo "factory.talos.dev/metal-installer/$(profile_field "$1" schematic):${TALOS_VERSION}"
+}
+
+has_workload_check() {
+  local check="$1"
+  local count
+  count="$(yq -r '.cluster.workload_checks | length // 0' "$TALOS_INVENTORY")"
+  if (( count == 0 )); then
+    [[ "$check" == "pods" ]]
+    return
+  fi
+  CHECK="$check" yq -e '.cluster.workload_checks[] | select(. == strenv(CHECK))' "$TALOS_INVENTORY" >/dev/null 2>&1
 }
 
 talosctl() {
@@ -129,9 +184,9 @@ talos_gen_config() {
   local out_dir="$2"
   local dummy_mode="${3:-${TALOS_DUMMY_SECRETS:-false}}"
 
-  local profile_type
-  profile_type="$(yq -r ".profiles[\"${profile}\"].type // \"\"" "$TALOS_INVENTORY")"
-  if [ -z "$profile_type" ]; then
+  local profile_type schematic
+  profile_type="$(profile_field "$profile" type)"
+  if [ -z "$profile_type" ] || [ "$profile_type" = "null" ]; then
     echo "Error: Profile '${profile}' not found or missing 'type' in ${TALOS_INVENTORY}" >&2
     return 1
   fi
@@ -147,6 +202,14 @@ talos_gen_config() {
   talos_resolve_secrets "$secrets_file" "$dummy_mode"
 
   local patch_args=()
+  schematic="$(profile_field "$profile" schematic)"
+  if [ -n "$schematic" ] && [ "$schematic" != "null" ]; then
+    local installer_patch="${tmp_dir}/${profile}-installer.yaml"
+    printf 'apiVersion: v1alpha1\nkind: UnattendedInstallConfig\ninstaller:\n  image: %s\n' \
+      "$(installer_image "$profile")" >"$installer_patch"
+    patch_args+=(--config-patch "@${installer_patch}")
+  fi
+
   local patch_spec patch_path
   local patch_idx=0
   while IFS= read -r patch_spec; do
@@ -164,14 +227,15 @@ talos_gen_config() {
     else
       patch_args+=(--config-patch "@${patch_path}")
     fi
-  done < <(yq -r ".profiles[\"${profile}\"].patches[]? // \"\"" "$TALOS_INVENTORY")
+  done < <(PROFILE="$profile" yq -r '.profiles[strenv(PROFILE)].patches[]? // ""' "$TALOS_INVENTORY")
 
+  local out_file="${out_dir}/${profile}.yaml"
   local gen_args=(
     "${CLUSTER_NAME}"
     "${CLUSTER_ENDPOINT}"
     --with-secrets "$secrets_file"
     --output-types "$profile_type"
-    --output "${out_dir}/${profile}.yaml"
+    --output "$out_file"
     --force
   )
   if [ -n "${TALOS_VERSION:-}" ]; then
@@ -181,5 +245,6 @@ talos_gen_config() {
     gen_args+=(--kubernetes-version "$KUBERNETES_VERSION")
   fi
 
-  command talosctl gen config "${gen_args[@]}" "${patch_args[@]}" >/dev/null
+  command talosctl gen config "${gen_args[@]}" "${patch_args[@]}" >&2
+  printf '%s\n' "$out_file"
 }
