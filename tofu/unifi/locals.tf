@@ -1,7 +1,14 @@
 # ==============================================================================
-# Kubernetes Cluster Networks
+# UniFi Networks
 #
-# One routed VLAN per Talos cluster. Keys are the cluster names. Fields:
+# lan_networks: Core LAN networks (Tengu, Kitsune, Tanuki).
+#   vlan_id        802.1Q VLAN ID (null for the default untagged VLAN)
+#   subnet         Gateway address + prefix (the gateway is the first host)
+#   dhcp_start     First dynamic DHCP address
+#   dhcp_stop      Last dynamic DHCP address
+#   dhcp_dns       List of DNS server IPs distributed via DHCP
+#
+# networks: One routed VLAN per Talos Kubernetes cluster. Keys are the cluster names.
 #   vlan_id        802.1Q VLAN ID (verify against existing VLANs before apply)
 #   subnet         Gateway address + prefix (the gateway is the first host)
 #   dhcp_start     First dynamic DHCP address (nodes use static / reserved IPs)
