@@ -15,7 +15,8 @@
   managed via OpenTofu in `tofu/harbor/locals.tf`. Never change them in the Harbor UI. Plan/apply run via
   `tofu-harbor-plan` and `tofu-harbor-apply` workflows. Registries and proxy-project retention rules are not managed.
 - **Conventions**: Consult `helm-chart-authoring` skill for ordering and modular refs (`databases-*`, `secrets-openbao`,
-  `storage-s3`, `auth-sso`).
+  `storage-s3`, `auth-sso`). Consult `.agents/rules/talos-core.md` and the `talos` skill for multi-cluster Talos
+  operations (`TALOS_CLUSTER=<cluster> mise run talos:*`).
 - **Documentation Sync**: Any addition, removal, or modification to applications, charts, hosts, schedules, or
   infrastructure configuration MUST be reflected in the sibling `docs/` repository (following
   `docs/.agents/rules/docs-core.md`).
