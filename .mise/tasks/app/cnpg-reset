@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
 REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
 # shellcheck source=../../lib/log.sh
 source "${REPO_ROOT}/.mise/lib/log.sh"
+# shellcheck source=../../lib/k8s.sh
+source "${REPO_ROOT}/.mise/lib/k8s.sh"
 
 # Dependency checks
 check_dependencies() {
@@ -30,6 +32,7 @@ ${COLOR_BOLD}Arguments:${COLOR_RESET}
   NAMESPACE                  Kubernetes namespace to target (prompted if omitted)
 
 ${COLOR_BOLD}Options:${COLOR_RESET}
+  -c, --cluster <cluster>    Target cluster name (default: ${CLUSTER:-cl01tl})
   -n, --namespace <ns>       Target namespace
   -d, --dry-run              Preview actions without deleting any resources
   -h, --help                 Show this help message
@@ -37,11 +40,16 @@ EOF
     exit 0
 }
 
+CLUSTER="${CLUSTER:-cl01tl}"
 NAMESPACE=""
 DRY_RUN=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -c|--cluster)
+            CLUSTER="${2:-}"
+            shift 2
+            ;;
         -n|--namespace)
             NAMESPACE="${2:-}"
             shift 2
@@ -64,6 +72,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+export CLUSTER
+
 check_dependencies
 
 # Prompt for namespace if not provided
@@ -77,15 +87,15 @@ if [ -z "$NAMESPACE" ]; then
 fi
 
 # Verify namespace exists
-if ! kubectl get namespace "$NAMESPACE" &>/dev/null; then
+if ! k8s_kubectl get namespace "$NAMESPACE" &>/dev/null; then
     log_fatal "Namespace '${NAMESPACE}' does not exist."
 fi
 
-log_step "Querying CloudNativePG resources in namespace '${NAMESPACE}'"
+log_step "Querying CloudNativePG resources in ${CLUSTER}/${NAMESPACE}"
 
-RAW_CLUSTERS=$(kubectl get cluster.postgresql.cnpg.io -n "$NAMESPACE" -o json 2>/dev/null || echo '{"items":[]}')
-RAW_PODS=$(kubectl get pods -n "$NAMESPACE" -l "cnpg.io/cluster" -o json 2>/dev/null || echo '{"items":[]}')
-RAW_PVCS=$(kubectl get pvc -n "$NAMESPACE" -l "cnpg.io/cluster" -o json 2>/dev/null || echo '{"items":[]}')
+RAW_CLUSTERS=$(k8s_kubectl get cluster.postgresql.cnpg.io -n "$NAMESPACE" -o json 2>/dev/null || echo '{"items":[]}')
+RAW_PODS=$(k8s_kubectl get pods -n "$NAMESPACE" -l "cnpg.io/cluster" -o json 2>/dev/null || echo '{"items":[]}')
+RAW_PVCS=$(k8s_kubectl get pvc -n "$NAMESPACE" -l "cnpg.io/cluster" -o json 2>/dev/null || echo '{"items":[]}')
 
 PARSED_INSTANCES=$(jq -n \
   --argjson clusters "$RAW_CLUSTERS" \
@@ -348,7 +358,7 @@ log_step "Executing deletion in namespace '${NAMESPACE}'"
 if [ ${#PODS_TO_DELETE[@]} -gt 0 ]; then
     for pod in "${PODS_TO_DELETE[@]}"; do
         printf "Deleting Pod: %b%s%b\n" "${COLOR_BOLD}" "${pod}" "${COLOR_RESET}"
-        if kubectl delete pod "$pod" -n "$NAMESPACE" --wait=false; then
+        if k8s_kubectl delete pod "$pod" -n "$NAMESPACE" --wait=false; then
             log_success "Deleted Pod: ${pod}"
         else
             log_error "Failed to delete Pod: ${pod}"
@@ -360,7 +370,7 @@ fi
 if [ ${#PVCS_TO_DELETE[@]} -gt 0 ]; then
     for pvc in "${PVCS_TO_DELETE[@]}"; do
         printf "Deleting PVC: %b%s%b\n" "${COLOR_BOLD}" "${pvc}" "${COLOR_RESET}"
-        if kubectl delete pvc "$pvc" -n "$NAMESPACE" --wait=false; then
+        if k8s_kubectl delete pvc "$pvc" -n "$NAMESPACE" --wait=false; then
             log_success "Deleted PVC: ${pvc}"
         else
             log_error "Failed to delete PVC: ${pvc}"
