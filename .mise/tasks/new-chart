@@ -7,27 +7,64 @@ REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel
 # shellcheck source=../lib/log.sh
 source "${REPO_ROOT}/.mise/lib/log.sh"
 
-if [ -z "${1:-}" ]; then
-  log_fatal "Usage: mise run new-chart <name> [namespace]"
+CLUSTER="${CLUSTER:-cl01tl}"
+NAME=""
+NS=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cluster)
+      CLUSTER="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: mise run new-chart <name> [namespace] [--cluster <cluster>]"
+      echo "Scaffold a new homelab Helm chart from .helm-starters/app-template."
+      exit 0
+      ;;
+    -*)
+      log_fatal "Unknown argument: $1"
+      ;;
+    *)
+      if [ -z "${NAME}" ]; then
+        NAME="$1"
+      elif [ -z "${NS}" ]; then
+        NS="$1"
+      else
+        log_fatal "Unknown argument: $1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [ -z "${NAME}" ]; then
+  log_fatal "Usage: mise run new-chart <name> [namespace] [--cluster <cluster>]"
 fi
 
-NAME="$1"
-NS="${2:-$NAME}"
-
-CLUSTER="${CLUSTER:-cl01tl}"
+NS="${NS:-$NAME}"
 DEST="${REPO_ROOT}/clusters/${CLUSTER}/helm/$NAME"
 if [ -d "$DEST" ]; then
   log_fatal "Directory '$DEST' already exists."
 fi
 
-log_step "Scaffolding chart '$NAME' in namespace '$NS' at $DEST..."
+_sed_inplace() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    sed -i '' "$@"
+  else
+    sed -i "$@"
+  fi
+}
+
+log_step "Scaffolding chart '$NAME' in namespace '$NS' (cluster '$CLUSTER') at $DEST..."
 mkdir -p "$DEST"
 cp -R "${REPO_ROOT}/.helm-starters/app-template/"* "$DEST/"
-find "$DEST" -type f ! -name "*.gitkeep" -exec sed -i '' "s/<APP_NAME>/$NAME/g" {} +
-find "$DEST" -type f ! -name "*.gitkeep" -exec sed -i '' "s/<NAMESPACE>/$NS/g" {} +
+while IFS= read -r -d '' file; do
+  _sed_inplace -e "s|<APP_NAME>|$NAME|g" -e "s|<NAMESPACE>|$NS|g" -e "s|<CLUSTER>|$CLUSTER|g" "$file"
+done < <(find "$DEST" -type f ! -name "*.gitkeep" -print0)
 
 log_success "Created chart at $DEST"
 log_info "Next steps:"
 log_info "  1. Update image and configuration in $DEST/values.yaml"
 log_info "  2. Update $DEST/values.schema.json if adding required fields"
-log_info "  3. Validate chart with: mise run check-chart $NAME"
+log_info "  3. Validate chart with: mise run check-chart $NAME --cluster $CLUSTER"

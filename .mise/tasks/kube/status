@@ -6,12 +6,19 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
 REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
 # shellcheck source=../../lib/log.sh
 source "${REPO_ROOT}/.mise/lib/log.sh"
+# shellcheck source=../../lib/k8s.sh
+source "${REPO_ROOT}/.mise/lib/k8s.sh"
 
+CLUSTER="${CLUSTER:-cl01tl}"
 NAMESPACE=""
 SHOW_EVENTS=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --cluster)
+      CLUSTER="$2"
+      shift 2
+      ;;
     -e|--events)
       SHOW_EVENTS=true
       shift
@@ -21,7 +28,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run kube:status <namespace> [--events]"
+      echo "Usage: mise run kube:status <namespace> [--cluster <cluster>] [--events]"
       echo "Displays comprehensive status, pod overview, running images, and resource capacity."
       exit 0
       ;;
@@ -36,31 +43,33 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+export CLUSTER
+
 if [ -z "${NAMESPACE}" ]; then
-  log_fatal "Usage: mise run kube:status <namespace> [--events]"
+  log_fatal "Usage: mise run kube:status <namespace> [--cluster <cluster>] [--events]"
 fi
 
 # Ensure namespace exists in the cluster
-if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
-  log_fatal "Namespace '${NAMESPACE}' not found in cluster."
+if ! k8s_kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
+  log_fatal "Namespace '${NAMESPACE}' not found in cluster '${CLUSTER}'."
 fi
 
 # 1. Pods Overview
-log_step "Pods overview [${NAMESPACE}]"
-kubectl get pods -n "${NAMESPACE}" -o wide
+log_step "Pods overview [${CLUSTER}/${NAMESPACE}]"
+k8s_kubectl get pods -n "${NAMESPACE}" -o wide
 
 # 2. Container Images
-log_step "Running container images [${NAMESPACE}]"
-"${SCRIPT_DIR}/get-images" "${NAMESPACE}"
+log_step "Running container images [${CLUSTER}/${NAMESPACE}]"
+"${SCRIPT_DIR}/get-images" --cluster "${CLUSTER}" "${NAMESPACE}"
 
 # 3. Resource Capacity & Utilization
-log_step "Resource capacity & utilization [${NAMESPACE}]"
-"${SCRIPT_DIR}/resource-capacity" "${NAMESPACE}"
+log_step "Resource capacity & utilization [${CLUSTER}/${NAMESPACE}]"
+"${SCRIPT_DIR}/resource-capacity" --cluster "${CLUSTER}" "${NAMESPACE}"
 
 # 4. Optional Warning Events
 if [ "${SHOW_EVENTS}" = true ]; then
-  log_step "Recent Warning events [${NAMESPACE}]"
-  local_events=$(kubectl get events -n "${NAMESPACE}" --field-selector type=Warning --sort-by='.lastTimestamp' 2>/dev/null | tail -n 10 || true)
+  log_step "Recent Warning events [${CLUSTER}/${NAMESPACE}]"
+  local_events=$(k8s_kubectl get events -n "${NAMESPACE}" --field-selector type=Warning --sort-by='.lastTimestamp' 2>/dev/null | tail -n 10 || true)
   if [ -n "${local_events}" ]; then
     echo "${local_events}"
   else
