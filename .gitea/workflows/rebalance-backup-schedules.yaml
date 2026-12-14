@@ -5,9 +5,14 @@ on:
     - cron: "0 4 1 * *"
 
   workflow_dispatch:
+    inputs:
+      cluster:
+        description: "Cluster to rebalance (or 'all')"
+        type: string
+        default: "all"
+        required: false
 
 env:
-  CLUSTER: "cl01tl"
   BRANCH_NAME: "auto/rebalance-backup-schedules"
 
 jobs:
@@ -24,17 +29,33 @@ jobs:
 
       - name: Rebalance Backup Schedules
         id: rebalance
+        env:
+          INPUT_CLUSTER: ${{ github.event.inputs.cluster || 'all' }}
         run: |
-          mise run app:rebalance-backups \
-            --cluster "${CLUSTER}" \
-            --interval-minutes 5
+          for helm_dir in clusters/*/helm; do
+            [ -d "${helm_dir}" ] || continue
+            cluster=$(basename "$(dirname "${helm_dir}")")
+            if [ "${INPUT_CLUSTER}" != "all" ] && [ "${INPUT_CLUSTER}" != "${cluster}" ]; then
+              continue
+            fi
+            mise run app:rebalance-backups \
+              --cluster "${cluster}" \
+              --interval-minutes 5 \
+              --github-output ""
+          done
+
+          if [ -n "$(git status --porcelain -- clusters/)" ]; then
+            echo "changes-detected=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "changes-detected=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Git Sync & Gitea Pull Request
         id: gitea-pr
         if: steps.rebalance.outputs.changes-detected == 'true'
         env:
           WORK_DIR: "."
-          ADD_PATH: "clusters/${{ env.CLUSTER }}/helm"
+          ADD_PATH: "clusters"
           BASE_BRANCH: "main"
           HEAD_BRANCH: ${{ env.BRANCH_NAME }}
           FORCE_PUSH: "true"

@@ -12,22 +12,27 @@ on:
     branches:
       - "main"
     paths:
-      - "clusters/cl01tl/helm/**"
+      - "clusters/*/helm/**"
     types:
       - "closed"
 
   workflow_dispatch:
-
-env:
-  CLUSTER: "cl01tl"
-  BRANCH_NAME: "auto/sync-kargo-api-versions"
+    inputs:
+      cluster:
+        description: "Cluster to sync (or 'all')"
+        type: string
+        default: "all"
+        required: false
 
 jobs:
-  sync-kargo-api-versions:
+  detect-clusters:
     runs-on: ubuntu-runner
     if: >-
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name ==
       'pull_request' && github.event.pull_request.merged == true)
+    outputs:
+      clusters-detected: ${{ steps.detect.outputs.clusters-detected }}
+      clusters-matrix: ${{ steps.detect.outputs.clusters-matrix }}
     defaults:
       run:
         working-directory: infrastructure
@@ -48,63 +53,119 @@ jobs:
           fetch-depth: 1
           filter: blob:none
 
-      - name: Detect CRD Chart Changes
+      - name: Detect Clusters to Sync
         id: detect
+        env:
+          INPUT_CLUSTER: ${{ github.event.inputs.cluster || 'all' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "should-sync=true" >> "${GITHUB_OUTPUT}"
-            exit 0
+          ACTIVE_CLUSTERS=()
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            for f in clusters/*/api-versions.yaml; do
+              [ -f "${f}" ] || continue
+              c=$(basename "$(dirname "${f}")")
+              if [ "${INPUT_CLUSTER}" = "all" ] || [ "${INPUT_CLUSTER}" = "${c}" ]; then
+                ACTIVE_CLUSTERS+=("${c}")
+              fi
+            done
+          else
+            CHANGED_CLUSTERS=$(git diff --name-only "HEAD^..HEAD" -- "clusters/*/helm/" | awk -F/ '{print $2}' | sort -u || true)
+            for c in ${CHANGED_CLUSTERS}; do
+              [ -f "clusters/${c}/api-versions.yaml" ] || continue
+              CHANGED_CHARTS=$(git diff --name-only "HEAD^..HEAD" -- "clusters/${c}/helm/" | awk -F/ '{print $4}' | sort -u || true)
+              for chart in ${CHANGED_CHARTS}; do
+                MANIFEST_DIR="../infrastructure-manifests/clusters/${c}/manifests/${chart}"
+                if [ ! -d "${MANIFEST_DIR}" ]; then
+                  echo ">> New chart '${c}/${chart}' detected; queuing ${c} for API version sync."
+                  ACTIVE_CLUSTERS+=("${c}")
+                  break
+                fi
+                if grep -rqE '^kind:[[:space:]]*CustomResourceDefinition$' "${MANIFEST_DIR}"; then
+                  echo ">> Chart '${c}/${chart}' defines CustomResourceDefinitions; queuing ${c} for API version sync."
+                  ACTIVE_CLUSTERS+=("${c}")
+                  break
+                fi
+              done
+            done
           fi
 
-          CHANGED_CHARTS=$(git diff --name-only "HEAD^..HEAD" -- "clusters/${CLUSTER}/helm/" | awk -F/ '{print $4}' | sort -u || true)
-          for C in ${CHANGED_CHARTS}; do
-            MANIFEST_DIR="../infrastructure-manifests/clusters/${CLUSTER}/manifests/${C}"
-            if [ ! -d "${MANIFEST_DIR}" ]; then
-              echo ">> New chart '${C}' detected; will sync API versions after deployment."
-              echo "should-sync=true" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-            if grep -rqE '^kind:[[:space:]]*CustomResourceDefinition$' "${MANIFEST_DIR}"; then
-              echo ">> Chart '${C}' defines CustomResourceDefinitions; will sync API versions."
-              echo "should-sync=true" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-          done
+          if [ ${#ACTIVE_CLUSTERS[@]} -gt 0 ]; then
+            CLUSTERS_JSON=$(printf '%s\n' "${ACTIVE_CLUSTERS[@]}" | jq -R -s -c 'split("\n") | map(select(length > 0))')
+            echo "clusters-detected=true" >> "${GITHUB_OUTPUT}"
+            echo "clusters-matrix=${CLUSTERS_JSON}" >> "${GITHUB_OUTPUT}"
+          else
+            echo ">> No clusters require API version sync."
+            echo "clusters-detected=false" >> "${GITHUB_OUTPUT}"
+            echo "clusters-matrix=[]" >> "${GITHUB_OUTPUT}"
+          fi
 
-          echo ">> No new charts or CRD-owning charts modified; skipping sync."
-          echo "should-sync=false" >> "${GITHUB_OUTPUT}"
-
-      - name: Wait for Kargo/ArgoCD CRD Sync
-        if: github.event_name == 'pull_request' && steps.detect.outputs.should-sync == 'true'
-        run: sleep 90
+  sync-kargo-api-versions:
+    needs: detect-clusters
+    runs-on: ubuntu-runner
+    if: >-
+      needs.detect-clusters.result == 'success' && needs.detect-clusters.outputs.clusters-detected == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        cluster: ${{ fromJSON(needs.detect-clusters.outputs.clusters-matrix) }}
+    env:
+      CLUSTER: ${{ matrix.cluster }}
+      BRANCH_NAME: "auto/sync-kargo-api-versions-${{ matrix.cluster }}"
+    defaults:
+      run:
+        working-directory: infrastructure
+    steps:
+      - name: Checkout Main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: infrastructure
+          fetch-depth: 2
 
       - name: Setup Tools (mise)
-        if: steps.detect.outputs.should-sync == 'true'
         run: mise install
 
       - name: Configure Kubeconfig
-        if: steps.detect.outputs.should-sync == 'true'
-        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
-        with:
-          method: kubeconfig
-          kubeconfig: ${{ secrets.KUBECONFIG }}
+        id: kubeconfig
+        env:
+          KUBECONFIG_CL01TL: ${{ secrets.KUBECONFIG_CL01TL || secrets.KUBECONFIG }}
+          KUBECONFIG_CL02TL: ${{ secrets.KUBECONFIG_CL02TL }}
+          KUBECONFIG_CL03TL: ${{ secrets.KUBECONFIG_CL03TL }}
+        run: |
+          cluster_upper=$(printf '%s' "${CLUSTER}" | tr '[:lower:]-' '[:upper:]_')
+          secret_var="KUBECONFIG_${cluster_upper}"
+          kubeconfig_data="${!secret_var:-}"
+          if [ -z "${kubeconfig_data}" ]; then
+            echo ">> No kubeconfig secret configured for ${CLUSTER} (${secret_var}); skipping API version sync."
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          kubeconfig_path="${RUNNER_TEMP}/kubeconfig-${CLUSTER}"
+          (umask 077 && printf '%s\n' "${kubeconfig_data}" > "${kubeconfig_path}")
+          echo "KUBECONFIG=${kubeconfig_path}" >> "${GITHUB_ENV}"
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Wait for Kargo/ArgoCD CRD Sync
+        if: github.event_name == 'pull_request' && steps.kubeconfig.outputs.configured == 'true'
+        run: sleep 90
 
       - name: Sync Kargo API Versions
         id: sync
-        if: steps.detect.outputs.should-sync == 'true'
+        if: steps.kubeconfig.outputs.configured == 'true'
         run: mise run kube:sync-kargo-api-versions --cluster "${CLUSTER}"
 
       - name: Git Sync & Gitea Pull Request
         id: gitea-pr
-        if: steps.detect.outputs.should-sync == 'true' && steps.sync.outputs.changes-detected == 'true'
+        if: steps.kubeconfig.outputs.configured == 'true' && steps.sync.outputs.changes-detected == 'true'
         env:
           WORK_DIR: "."
           ADD_PATH: "clusters/${{ env.CLUSTER }}/api-versions.yaml"
           BASE_BRANCH: "main"
           HEAD_BRANCH: ${{ env.BRANCH_NAME }}
           FORCE_PUSH: "true"
-          COMMIT_MSG: "chore(cl01tl): sync cluster kubeVersion and apiVersions"
-          TITLE: "chore(cl01tl): sync cluster kubeVersion and apiVersions"
+          COMMIT_MSG: "chore(${{ matrix.cluster }}): sync cluster kubeVersion and apiVersions"
+          TITLE: "chore(${{ matrix.cluster }}): sync cluster kubeVersion and apiVersions"
           BODY: |
             This PR synchronizes `kubeVersion` and `apiVersions` in `clusters/${{ env.CLUSTER }}/api-versions.yaml` with the live cluster API discovery output.
 
@@ -130,13 +191,13 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🟢 PR: Cluster API Versions Synced"
+          title: "🟢 PR: Cluster API Versions Synced (${{ matrix.cluster }})"
           priority: 3
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,successfully,completed
           details:
-            "Synced kubeVersion (${{ steps.sync.outputs.kube-version }}) and ${{ steps.sync.outputs.api-count }}
-            apiVersions."
+            "Synced ${{ matrix.cluster }} kubeVersion (${{ steps.sync.outputs.kube-version }}) and ${{
+            steps.sync.outputs.api-count }} apiVersions."
           icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
           actions:
             '[{"action": "view", "label": "View PR", "url": "${{ steps.gitea-pr.outputs.pull-request-url }}", "clear":
@@ -148,9 +209,9 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🚨 Cluster API Sync Failure"
+          title: "🚨 Cluster API Sync Failure (${{ matrix.cluster }})"
           priority: 4
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,failed
-          details: "Workflow sync-kargo-api-versions failed during execution."
+          details: "Workflow sync-kargo-api-versions failed for ${{ matrix.cluster }} during execution."
           icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"

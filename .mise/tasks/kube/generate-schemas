@@ -9,6 +9,7 @@ source "${REPO_ROOT}/.mise/lib/log.sh"
 # shellcheck source=../../lib/k8s.sh
 source "${REPO_ROOT}/.mise/lib/k8s.sh"
 
+CLUSTER="${CLUSTER:-}"
 SCHEMA_DIR="${SCHEMA_DIR:-${HOME}/.schemas}"
 INDEX_FILE="${K8S_OPENAPI_INDEX_FILE:-/tmp/k8s-openapi-v3-index.txt}"
 CRD_CACHE_HELPER="${REPO_ROOT}/.mise/lib/crd_schema_cache.py"
@@ -18,6 +19,10 @@ OPENAPI2JSONSCHEMA_URL="https://raw.githubusercontent.com/yannh/kubeconform/v${K
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --cluster)
+      CLUSTER="$2"
+      shift 2
+      ;;
     --schema-dir)
       SCHEMA_DIR="$2"
       shift 2
@@ -27,7 +32,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run kube:generate-schemas [--schema-dir <dir>] [--index-file <path>]"
+      echo "Usage: mise run kube:generate-schemas [--cluster <cluster>] [--schema-dir <dir>] [--index-file <path>]"
       echo "Extracts CRD schemas from the cluster and converts them to JSON for kubeconform."
       exit 0
       ;;
@@ -67,7 +72,7 @@ OPENAPI_INDEX_TMP="${TMP_DIR}/openapi_index.txt"
 k8s_get_openapi_index "${INDEX_FILE}" > "${OPENAPI_INDEX_TMP}" 2>/dev/null || true
 
 CRD_META_FILE="${TMP_DIR}/crd_meta.txt"
-kubectl get crd -o go-template='{{if .items}}{{range .items}}{{.metadata.name}}{{"\t"}}{{.spec.group}}{{"\t"}}{{.spec.names.kind}}{{"\t"}}{{range .spec.versions}}{{.name}},{{end}}{{"\t"}}{{.metadata.resourceVersion}}{{"\n"}}{{end}}{{end}}' > "${CRD_META_FILE}" 2>/dev/null || true
+k8s_kubectl get crd -o go-template='{{if .items}}{{range .items}}{{.metadata.name}}{{"\t"}}{{.spec.group}}{{"\t"}}{{.spec.names.kind}}{{"\t"}}{{range .spec.versions}}{{.name}},{{end}}{{"\t"}}{{.metadata.resourceVersion}}{{"\n"}}{{end}}{{end}}' > "${CRD_META_FILE}" 2>/dev/null || true
 
 PLAN_FILE="${TMP_DIR}/plan.json"
 NEEDS_FULL_LIST=false
@@ -96,23 +101,23 @@ if [[ "${PLAN_STATUS}" == OK* ]]; then
     done < <(python3 "${CRD_CACHE_HELPER}" fetch-names --plan-file "${PLAN_FILE}")
 
     if [ "${#FETCH_NAMES[@]}" -eq "${TOTAL_CRDS}" ] || [ "${#FETCH_NAMES[@]}" -gt 50 ]; then
-      kubectl get crds -o json > "${CRD_LIST_FILE}" 2>/dev/null || true
+      k8s_kubectl get crds -o json > "${CRD_LIST_FILE}" 2>/dev/null || true
     elif [ "${#FETCH_NAMES[@]}" -eq 1 ]; then
       SINGLE_CRD_FILE="${TMP_DIR}/single_crd.json"
-      if kubectl get crds "${FETCH_NAMES[0]}" -o json > "${SINGLE_CRD_FILE}" 2>/dev/null && [ -s "${SINGLE_CRD_FILE}" ]; then
+      if k8s_kubectl get crds "${FETCH_NAMES[0]}" -o json > "${SINGLE_CRD_FILE}" 2>/dev/null && [ -s "${SINGLE_CRD_FILE}" ]; then
         python3 "${CRD_CACHE_HELPER}" normalize-list \
           --input-file "${SINGLE_CRD_FILE}" \
           --output-file "${CRD_LIST_FILE}"
       fi
     else
-      kubectl get crds "${FETCH_NAMES[@]}" -o json > "${CRD_LIST_FILE}" 2>/dev/null || true
+      k8s_kubectl get crds "${FETCH_NAMES[@]}" -o json > "${CRD_LIST_FILE}" 2>/dev/null || true
     fi
   else
     echo '{"apiVersion":"v1","kind":"List","items":[]}' > "${CRD_LIST_FILE}"
   fi
 else
   NEEDS_FULL_LIST=true
-  if ! kubectl get crds -o json > "${CRD_LIST_FILE}" 2>/dev/null || [ ! -s "${CRD_LIST_FILE}" ]; then
+  if ! k8s_kubectl get crds -o json > "${CRD_LIST_FILE}" 2>/dev/null || [ ! -s "${CRD_LIST_FILE}" ]; then
     log_warn "No CRDs found in cluster or cluster unreachable. Skipping schema generation."
     exit 0
   fi

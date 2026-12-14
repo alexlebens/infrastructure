@@ -9,10 +9,9 @@ on:
     branches:
       - "main"
     paths:
-      - "clusters/cl01tl/helm/**"
+      - "clusters/*/helm/**"
 
 env:
-  CLUSTER: "cl01tl"
   BASE_BRANCH: "origin/${{ github.base_ref }}"
 
 jobs:
@@ -38,18 +37,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/chart-pass-state
           key:
-            chart-pass-state-v1-${{ env.CLUSTER }}-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{
-            github.run_attempt }}
+            chart-pass-state-v2-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            chart-pass-state-v1-${{ env.CLUSTER }}-${{ github.head_ref || github.ref_name }}-
+            chart-pass-state-v2-${{ github.head_ref || github.ref_name }}-
 
       - name: Check Directories for Changes
         id: check-dir-changes
         # Step Outputs:
         #   - changes-detected: 'true' | 'false'
-        #   - matrix: JSON array of chart names
+        #   - matrix: JSON array of {cluster, chart} objects
         env:
-          CLUSTER: ${{ env.CLUSTER }}
           BASE_BRANCH: ${{ env.BASE_BRANCH }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_BEFORE: ${{ github.event.before }}
@@ -58,7 +55,7 @@ jobs:
             ${{ hashFiles('.mise/lib/helm.sh', '.mise/tasks/helm/**', '.mise/tasks/check/**',
             '.mise/tasks/gitea/argocd-diff', '.mise/tasks/gitea/harbor-warm', '.trivyignore') }}
           SCRIPT_TOOLING_HASH: ${{ hashFiles('.mise/tasks/check/bash', '.mise/tasks/check/python') }}
-        run: mise run gitea:detect-helm
+        run: mise run gitea:detect-helm --all-clusters
 
   test-chart:
     needs: detect-changes
@@ -70,9 +67,10 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        chart: ${{ fromJSON(needs.detect-changes.outputs.matrix) }}
+        target: ${{ fromJSON(needs.detect-changes.outputs.matrix) }}
     env:
-      CHART: ${{ matrix.chart }}
+      CLUSTER: ${{ matrix.target.cluster }}
+      CHART: ${{ matrix.target.chart }}
       FAILED_STAGE: "Initialization"
     steps:
       - name: Checkout
@@ -133,28 +131,51 @@ jobs:
           echo "FAILED_STAGE=Trivy Security Scan" >> "$GITHUB_ENV"
           mise run check-chart "${CHART}" --cluster "${CLUSTER}" --step trivy
 
+      - name: Hash Cluster API Versions
+        id: api-hash
+        run: |
+          if [ -f "clusters/${CLUSTER}/api-versions.yaml" ]; then
+            hash=$(sha256sum "clusters/${CLUSTER}/api-versions.yaml" | awk '{print $1}')
+          else
+            hash="none"
+          fi
+          echo "hash=${hash}" >> "${GITHUB_OUTPUT}"
+
       - name: Cache CRD Schemas
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
         id: cache-schemas
         with:
           path: ~/.schemas
-          key: ${{ runner.os }}-crd-schemas-v3-${{ hashFiles('clusters/cl01tl/api-versions.yaml') }}
+          key: ${{ runner.os }}-crd-schemas-v3-${{ matrix.target.cluster }}-${{ steps.api-hash.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-crd-schemas-v3-
-            ${{ runner.os }}-crd-schemas-v2-
+            ${{ runner.os }}-crd-schemas-v3-${{ matrix.target.cluster }}-
 
       - name: Configure Kubeconfig
+        id: kubeconfig
         if: steps.cache-schemas.outputs.cache-hit != 'true'
-        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
-        with:
-          method: kubeconfig
-          kubeconfig: ${{ secrets.KUBECONFIG }}
+        env:
+          KUBECONFIG_CL01TL: ${{ secrets.KUBECONFIG_CL01TL || secrets.KUBECONFIG }}
+          KUBECONFIG_CL02TL: ${{ secrets.KUBECONFIG_CL02TL }}
+          KUBECONFIG_CL03TL: ${{ secrets.KUBECONFIG_CL03TL }}
+        run: |
+          cluster_upper=$(printf '%s' "${CLUSTER}" | tr '[:lower:]-' '[:upper:]_')
+          secret_var="KUBECONFIG_${cluster_upper}"
+          kubeconfig_data="${!secret_var:-}"
+          if [ -z "${kubeconfig_data}" ]; then
+            echo ">> No kubeconfig secret configured for ${CLUSTER} (${secret_var}); skipping live schema generation."
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          kubeconfig_path="${RUNNER_TEMP}/kubeconfig-${CLUSTER}"
+          (umask 077 && printf '%s\n' "${kubeconfig_data}" > "${kubeconfig_path}")
+          echo "KUBECONFIG=${kubeconfig_path}" >> "${GITHUB_ENV}"
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
 
       - name: Generate CRD Schemas
-        if: steps.cache-schemas.outputs.cache-hit != 'true'
+        if: steps.cache-schemas.outputs.cache-hit != 'true' && steps.kubeconfig.outputs.configured == 'true'
         run: |
           echo "FAILED_STAGE=Generate CRD Schemas" >> "$GITHUB_ENV"
-          mise run kube:generate-schemas
+          mise run kube:generate-schemas --cluster "${CLUSTER}"
 
       - name: Schema Validation (kubeconform)
         id: kubeconform
@@ -202,14 +223,14 @@ jobs:
         if: success()
         run: |
           mkdir -p ~/.cache/chart-pass
-          git rev-parse "HEAD:clusters/${CLUSTER}/helm/${CHART}" > "${HOME}/.cache/chart-pass/chart-${CHART}.pass"
+          git rev-parse "HEAD:clusters/${CLUSTER}/helm/${CHART}" > "${HOME}/.cache/chart-pass/chart-${CLUSTER}__${CHART}.pass"
 
       - name: Upload Chart Pass Marker
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-chart-${{ matrix.chart }}
-          path: ~/.cache/chart-pass/chart-${{ matrix.chart }}.pass
+          name: pass-chart-${{ matrix.target.cluster }}-${{ matrix.target.chart }}
+          path: ~/.cache/chart-pass/chart-${{ matrix.target.cluster }}__${{ matrix.target.chart }}.pass
           retention-days: 1
 
       - name: ntfy Failed
@@ -218,11 +239,13 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🚨 Helm Chart Failure - ${{ matrix.chart }}"
+          title: "🚨 Helm Chart Failure - ${{ matrix.target.cluster }}/${{ matrix.target.chart }}"
           priority: 3
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,failed
-          details: "Testing failed for chart: ${{ matrix.chart }} at stage: ${{ env.FAILED_STAGE }}"
+          details:
+            "Testing failed for chart: ${{ matrix.target.cluster }}/${{ matrix.target.chart }} at stage: ${{
+            env.FAILED_STAGE }}"
           icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
           actions:
             '[{"action": "view", "label": "View Run", "url": "${{ vars.PUBLIC_URL }}/${{ github.repository
@@ -239,9 +262,10 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        chart: ${{ fromJSON(needs.detect-changes.outputs.script-matrix) }}
+        target: ${{ fromJSON(needs.detect-changes.outputs.script-matrix) }}
     env:
-      CHART: ${{ matrix.chart }}
+      CLUSTER: ${{ matrix.target.cluster }}
+      CHART: ${{ matrix.target.chart }}
       FAILED_STAGE: "Initialization"
     steps:
       - name: Checkout
@@ -330,14 +354,14 @@ jobs:
         if: success()
         run: |
           mkdir -p ~/.cache/chart-pass
-          git rev-parse "HEAD:clusters/${CLUSTER}/helm/${CHART}" > "${HOME}/.cache/chart-pass/script-${CHART}.pass"
+          git rev-parse "HEAD:clusters/${CLUSTER}/helm/${CHART}" > "${HOME}/.cache/chart-pass/script-${CLUSTER}__${CHART}.pass"
 
       - name: Upload Script Pass Marker
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-script-${{ matrix.chart }}
-          path: ~/.cache/chart-pass/script-${CHART}.pass
+          name: pass-script-${{ matrix.target.cluster }}-${{ matrix.target.chart }}
+          path: ~/.cache/chart-pass/script-${{ matrix.target.cluster }}__${{ matrix.target.chart }}.pass
           retention-days: 1
 
       - name: ntfy Failed
@@ -346,11 +370,13 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🚨 Chart Script Failure - ${{ matrix.chart }}"
+          title: "🚨 Chart Script Failure - ${{ matrix.target.cluster }}/${{ matrix.target.chart }}"
           priority: 3
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,failed
-          details: "Script testing failed for chart: ${{ matrix.chart }} at stage: ${{ env.FAILED_STAGE }}"
+          details:
+            "Script testing failed for chart: ${{ matrix.target.cluster }}/${{ matrix.target.chart }} at stage: ${{
+            env.FAILED_STAGE }}"
           icon: "https://cdn.jsdelivr.net/gh/selfhst/icons/png/gitea.png"
           actions:
             '[{"action": "view", "label": "View Run", "url": "${{ vars.PUBLIC_URL }}/${{ github.repository
@@ -375,10 +401,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/chart-pass-state
           key:
-            chart-pass-state-v1-${{ env.CLUSTER }}-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{
-            github.run_attempt }}
+            chart-pass-state-v2-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            chart-pass-state-v1-${{ env.CLUSTER }}-${{ github.head_ref || github.ref_name }}-
+            chart-pass-state-v2-${{ github.head_ref || github.ref_name }}-
 
       - name: Download Pass Markers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -405,21 +430,25 @@ jobs:
           updated=false
           shopt -s nullglob
           for marker in "${RUNNER_TEMP}/chart-pass-artifacts"/chart-*.pass; do
-            chart=$(basename "${marker}" .pass)
-            chart="${chart#chart-}"
+            name=$(basename "${marker}" .pass)
+            name="${name#chart-}"
+            cluster="${name%%__*}"
+            chart="${name#*__}"
             tree_sha=$(tr -d '[:space:]' < "${marker}")
             [ -n "${tree_sha}" ] || continue
-            jq --arg c "${chart}" --arg v "${tree_sha}:${CHART_TOOLING_HASH}" '.charts[$c] = $v' "${state_file}" > "${state_file}.tmp"
+            jq --arg c "${cluster}/${chart}" --arg v "${tree_sha}:${CHART_TOOLING_HASH}" '.charts[$c] = $v' "${state_file}" > "${state_file}.tmp"
             mv "${state_file}.tmp" "${state_file}"
             updated=true
           done
 
           for marker in "${RUNNER_TEMP}/chart-pass-artifacts"/script-*.pass; do
-            chart=$(basename "${marker}" .pass)
-            chart="${chart#script-}"
+            name=$(basename "${marker}" .pass)
+            name="${name#script-}"
+            cluster="${name%%__*}"
+            chart="${name#*__}"
             tree_sha=$(tr -d '[:space:]' < "${marker}")
             [ -n "${tree_sha}" ] || continue
-            jq --arg c "${chart}" --arg v "${tree_sha}:${SCRIPT_TOOLING_HASH}" '.scripts[$c] = $v' "${state_file}" > "${state_file}.tmp"
+            jq --arg c "${cluster}/${chart}" --arg v "${tree_sha}:${SCRIPT_TOOLING_HASH}" '.scripts[$c] = $v' "${state_file}" > "${state_file}.tmp"
             mv "${state_file}.tmp" "${state_file}"
             updated=true
           done
@@ -433,5 +462,4 @@ jobs:
         with:
           path: ${{ runner.temp }}/chart-pass-state
           key:
-            chart-pass-state-v1-${{ env.CLUSTER }}-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{
-            github.run_attempt }}
+            chart-pass-state-v2-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

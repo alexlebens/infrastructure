@@ -32,17 +32,17 @@ locals {
     }
   }
 
-  # Base directory where Helm charts are located
-  helm_dir = "${path.root}/../../clusters/cl01tl/helm"
+  # Base directory where cluster Helm charts are located
+  clusters_dir = "${path.root}/../../clusters"
 
-  # Find all values.yaml files across app charts
-  values_files = fileset(local.helm_dir, "*/values.yaml")
+  # Find all values.yaml files across cluster app charts
+  values_files = fileset(local.clusters_dir, "*/helm/*/values.yaml")
 
   # Discover all charts with s3-bucket enabled
   discovered_s3_configs = {
     for f in local.values_files :
-    split("/", f)[0] => yamldecode(file("${local.helm_dir}/${f}"))["s3-bucket"]
-    if try(yamldecode(file("${local.helm_dir}/${f}"))["s3-bucket"].enabled, false)
+    split("/", f)[2] => yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"]
+    if try(yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"].enabled, false)
   }
 
   # Normalize configuration with sane defaults

@@ -7,6 +7,11 @@ concurrency:
 on:
   workflow_dispatch:
     inputs:
+      cluster:
+        description: "Cluster to render (or 'all')"
+        type: string
+        default: "all"
+        required: false
       clear_cache:
         description: "Clear and rebuild Helm cache"
         type: boolean
@@ -14,20 +19,61 @@ on:
         required: false
 
 env:
-  CLUSTER: "cl01tl"
   BASE_BRANCH: "manifests"
-  BRANCH_NAME_BASE: "auto/update-manifests"
   ASSIGNEE: "alexlebens"
   MAIN_DIR: "."
   MANIFEST_DIR: "../infrastructure-manifests"
   HELM_CACHE_VERSION: "v2"
 
 jobs:
-  render-manifests:
+  detect-clusters:
     runs-on: ubuntu-runner
     if: >-
       github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' &&
       github.event.pull_request.merged == true)
+    outputs:
+      clusters-detected: ${{ steps.detect.outputs.clusters-detected }}
+      clusters-matrix: ${{ steps.detect.outputs.clusters-matrix }}
+    defaults:
+      run:
+        working-directory: infrastructure
+    steps:
+      - name: Checkout Main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: infrastructure
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Checkout Manifests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: manifests
+          path: infrastructure-manifests
+          filter: blob:none
+
+      - name: Detect Changed Clusters
+        id: detect
+        env:
+          MAIN_DIR: ${{ env.MAIN_DIR }}
+          MANIFEST_DIR: ${{ env.MANIFEST_DIR }}
+          RENDER_ALL: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          DIFF_TARGET: ${{ github.event_name == 'pull_request' && 'HEAD^..HEAD' || '' }}
+        run: .mise/tasks/gitea/detect-manifests --list-clusters --cluster "${{ github.event.inputs.cluster || 'all' }}"
+
+  render-manifests:
+    needs: detect-clusters
+    runs-on: ubuntu-runner
+    if: >-
+      needs.detect-clusters.result == 'success' && needs.detect-clusters.outputs.clusters-detected == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        cluster: ${{ fromJSON(needs.detect-clusters.outputs.clusters-matrix) }}
+    env:
+      CLUSTER: ${{ matrix.cluster }}
+      BRANCH_NAME_BASE: "auto/update-manifests-${{ matrix.cluster }}"
     defaults:
       run:
         working-directory: infrastructure
@@ -60,6 +106,19 @@ jobs:
         if: steps.check-dir-changes.outputs.changes-detected == 'true'
         run: mise install
 
+      - name: Compute Cluster Cache Hashes
+        id: cache-hashes
+        if: steps.check-dir-changes.outputs.changes-detected == 'true'
+        run: |
+          helm_hash=$(find "clusters/${CLUSTER}/helm" -maxdepth 2 \( -name 'Chart.yaml' -o -name 'Chart.lock' \) 2>/dev/null | sort | xargs -r sha256sum | sha256sum | awk '{print $1}')
+          if [ -f "clusters/${CLUSTER}/api-versions.yaml" ]; then
+            api_hash=$(sha256sum "clusters/${CLUSTER}/api-versions.yaml" | awk '{print $1}')
+          else
+            api_hash="none"
+          fi
+          echo "helm-hash=${helm_hash}" >> "${GITHUB_OUTPUT}"
+          echo "api-hash=${api_hash}" >> "${GITHUB_OUTPUT}"
+
       - name: Cache Helm Dependencies
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
         if: steps.check-dir-changes.outputs.changes-detected == 'true' && github.event.inputs.clear_cache != 'true'
@@ -68,11 +127,10 @@ jobs:
             ~/.cache/helm
             ~/.config/helm
           key:
-            helm-cache-${{ env.HELM_CACHE_VERSION }}-${{ runner.os }}-${{
-            hashFiles('infrastructure/clusters/cl01tl/helm/**/Chart.yaml',
-            'infrastructure/clusters/cl01tl/helm/**/Chart.lock') }}
+            helm-cache-${{ env.HELM_CACHE_VERSION }}-${{ runner.os }}-${{ matrix.cluster }}-${{
+            steps.cache-hashes.outputs.helm-hash }}
           restore-keys: |
-            helm-cache-${{ env.HELM_CACHE_VERSION }}-${{ runner.os }}-
+            helm-cache-${{ env.HELM_CACHE_VERSION }}-${{ runner.os }}-${{ matrix.cluster }}-
 
       - name: Cache CRD Schemas
         uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6
@@ -80,23 +138,37 @@ jobs:
         if: steps.check-dir-changes.outputs.changes-detected == 'true'
         with:
           path: ~/.schemas
-          key: ${{ runner.os }}-crd-schemas-v3-${{ hashFiles('infrastructure/clusters/cl01tl/api-versions.yaml') }}
+          key: ${{ runner.os }}-crd-schemas-v3-${{ matrix.cluster }}-${{ steps.cache-hashes.outputs.api-hash }}
           restore-keys: |
-            ${{ runner.os }}-crd-schemas-v3-
-            ${{ runner.os }}-crd-schemas-v2-
+            ${{ runner.os }}-crd-schemas-v3-${{ matrix.cluster }}-
 
       - name: Configure Kubeconfig
+        id: kubeconfig
         if:
           steps.check-dir-changes.outputs.changes-detected == 'true' && steps.cache-schemas.outputs.cache-hit != 'true'
-        uses: azure/k8s-set-context@89b837d75b40a7bd2ddafde837473c212db8b313 # v5
-        with:
-          method: kubeconfig
-          kubeconfig: ${{ secrets.KUBECONFIG }}
+        env:
+          KUBECONFIG_CL01TL: ${{ secrets.KUBECONFIG_CL01TL || secrets.KUBECONFIG }}
+          KUBECONFIG_CL02TL: ${{ secrets.KUBECONFIG_CL02TL }}
+          KUBECONFIG_CL03TL: ${{ secrets.KUBECONFIG_CL03TL }}
+        run: |
+          cluster_upper=$(printf '%s' "${CLUSTER}" | tr '[:lower:]-' '[:upper:]_')
+          secret_var="KUBECONFIG_${cluster_upper}"
+          kubeconfig_data="${!secret_var:-}"
+          if [ -z "${kubeconfig_data}" ]; then
+            echo ">> No kubeconfig secret configured for ${CLUSTER} (${secret_var}); skipping live schema generation."
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          kubeconfig_path="${RUNNER_TEMP}/kubeconfig-${CLUSTER}"
+          (umask 077 && printf '%s\n' "${kubeconfig_data}" > "${kubeconfig_path}")
+          echo "KUBECONFIG=${kubeconfig_path}" >> "${GITHUB_ENV}"
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
 
       - name: Generate CRD Schemas
         if:
           steps.check-dir-changes.outputs.changes-detected == 'true' && steps.cache-schemas.outputs.cache-hit != 'true'
-        run: mise run kube:generate-schemas
+          && steps.kubeconfig.outputs.configured == 'true'
+        run: mise run kube:generate-schemas --cluster "${CLUSTER}"
 
       - name: Determine Mode & Prepare Branch
         id: mode
@@ -213,7 +285,7 @@ jobs:
         with:
           url: "${{ secrets.NTFY_URL }}"
           topic: "${{ vars.NTFY_TOPIC }}"
-          title: "🚨 Manifest Render Failure"
+          title: "🚨 Manifest Render Failure (${{ matrix.cluster }})"
           priority: 4
           headers: '{"Authorization": "Bearer ${{ secrets.NTFY_CRED }}"}'
           tags: action,failed
