@@ -9,9 +9,12 @@ description:
 # Talos Fleet Operations
 
 Edit configs, patches, and schematics in `infrastructure/` (`talos/` and `clusters/<cluster>/talos/`) and validate
-inside the dev container with `mise run check:talos` (dummy secrets + Trivy secret scan). Run live `talosctl`, `sops`,
-and `talos:*` cluster mutations on the host from `/Users/alexlebens/projects/infrastructure` where the `age` key
-(`~/.config/sops/age/keys.txt`) and admin contexts live.
+inside the dev container with `mise run check:talos` (dummy secrets + Trivy secret scan). Read-only `talosctl`
+diagnostics on `cl01tl` run directly inside the dev container via
+`mise -C infrastructure x -- talosctl -n <node-ip> ...` using the `reader@cl01tl` (`os:reader`) context (no default
+nodes are configured, so `-n <node-ip>` is required). Run mutating `talosctl`, non-`cl01tl` clusters (`cl02tl`,
+`cl03tl`), `sops`, and `talos:*` cluster mutations on the host from `/Users/alexlebens/projects/infrastructure` where
+the `age` key (`~/.config/sops/age/keys.txt`) and admin contexts live.
 
 Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` (it never defaults to `cl01tl`). Inventory:
 `clusters/<cluster>/talos/cluster.yaml`.
@@ -49,6 +52,10 @@ Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` (it never default
 6. `TALOS_CLUSTER=<cluster> mise run talos:node:list`; update `docs/` hardware/version references.
 
 ## Troubleshooting
+
+Read-only `dmesg`, `get machinestatus`, `services`, `containers`, and `etcd status` / `etcd members` can be run on
+`cl01tl` from the dev container with `-n <ip>` (using the default `reader@cl01tl` context); `rollback` and other
+clusters (`cl02tl`, `cl03tl`) require the host.
 
 - Node not returning after upgrade: `talosctl --context <cluster> -n <ip> dmesg | tail`,
   `talosctl --context <cluster> -n <ip> get machinestatus`; check console.
