@@ -16,6 +16,30 @@ metadata:
 apiVersion: v1
 kind: Service
 metadata:
+  name: llama-server-gemma4-e4b
+  labels:
+    app.kubernetes.io/instance: llama-server
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: llama-server
+    app.kubernetes.io/service: llama-server-gemma4-e4b
+    helm.sh/chart: llama-server-5.4.0
+  namespace: llama-server
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: gemma4-e4b
+    app.kubernetes.io/instance: llama-server
+    app.kubernetes.io/name: llama-server
+---
+# Source: llama-server/charts/llama-server/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
   name: llama-server-embeddinggemma-2
   labels:
     app.kubernetes.io/instance: llama-server
@@ -37,28 +61,155 @@ spec:
     app.kubernetes.io/name: llama-server
 ---
 # Source: llama-server/charts/llama-server/templates/common.yaml
-apiVersion: v1
-kind: Service
+apiVersion: apps/v1
+kind: Deployment
 metadata:
-  name: llama-server-gemma4-e4b
+  name: llama-server-embeddinggemma-2
   labels:
+    app.kubernetes.io/controller: embeddinggemma-2
     app.kubernetes.io/instance: llama-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: llama-server
-    app.kubernetes.io/service: llama-server-gemma4-e4b
     helm.sh/chart: llama-server-5.4.0
   namespace: llama-server
 spec:
-  type: ClusterIP
-  ports:
-    - port: 8080
-      targetPort: 8080
-      protocol: TCP
-      name: http
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: RollingUpdate
   selector:
-    app.kubernetes.io/controller: gemma4-e4b
-    app.kubernetes.io/instance: llama-server
-    app.kubernetes.io/name: llama-server
+    matchLabels:
+      app.kubernetes.io/controller: embeddinggemma-2
+      app.kubernetes.io/instance: llama-server
+      app.kubernetes.io/name: llama-server
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: embeddinggemma-2
+        app.kubernetes.io/instance: llama-server
+        app.kubernetes.io/name: llama-server
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: llama-server
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/controller
+                  operator: In
+                  values:
+                  - embeddinggemma-2
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers: 
+        - args:
+          - -m
+          - /models/embeddinggemma-2-Q8_0.gguf
+          - --alias
+          - embeddinggemma-2:latest
+          - --embeddings
+          - --pooling
+          - mean
+          - --embd-normalize
+          - "2"
+          - --flash-attn
+          - auto
+          - --host
+          - 0.0.0.0
+          - --port
+          - "8081"
+          - --threads
+          - "2"
+          - --threads-batch
+          - "2"
+          - --ctx-size
+          - "8192"
+          - --batch-size
+          - "4096"
+          - --ubatch-size
+          - "4096"
+          - --parallel
+          - "1"
+          - --cont-batching
+          - --load-mode
+          - none
+          - --metrics
+          - --api-key
+          - $(LLAMA_API_KEY)
+          - --cors-origins
+          - localhost
+          env:
+          - name: LLAMA_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: api-key
+                name: llama-server-secret
+          - name: TZ
+            value: America/Chicago
+          image: ghcr.io/ggml-org/llama.cpp:server-b13537@sha256:ab99642c0973d2fd4ba23b8ebfd3431b68f3008fcb2ba0273ef26958828b7131
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            limits:
+              cpu: 2500m
+              memory: 3Gi
+            requests:
+              cpu: 100m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /models
+            name: embeddinggemma-2-model
+            readOnly: true
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - image:
+            reference: harbor.alexlebens.dev/models/embeddinggemma-2:Q8_0
+          name: embeddinggemma-2-model
+        - emptyDir: {}
+          name: tmp
 ---
 # Source: llama-server/charts/llama-server/templates/common.yaml
 apiVersion: apps/v1
@@ -174,7 +325,7 @@ spec:
                 name: llama-server-secret
           - name: TZ
             value: America/Chicago
-          image: ghcr.io/ggml-org/llama.cpp:server-b13499@sha256:1643806f19c11bb7fbc84716d09ca3a7ee66b39b944e53d05e84e7e8d04340c6
+          image: ghcr.io/ggml-org/llama.cpp:server-b13537@sha256:ab99642c0973d2fd4ba23b8ebfd3431b68f3008fcb2ba0273ef26958828b7131
           livenessProbe:
             failureThreshold: 5
             httpGet:
@@ -215,157 +366,6 @@ spec:
         - image:
             reference: harbor.alexlebens.dev/models/gemma-4-e4b-it:Q4_K_M
           name: gemma4-e4b-model
-        - emptyDir: {}
-          name: tmp
----
-# Source: llama-server/charts/llama-server/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: llama-server-embeddinggemma-2
-  labels:
-    app.kubernetes.io/controller: embeddinggemma-2
-    app.kubernetes.io/instance: llama-server
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: llama-server
-    helm.sh/chart: llama-server-5.4.0
-  namespace: llama-server
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: RollingUpdate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: embeddinggemma-2
-      app.kubernetes.io/instance: llama-server
-      app.kubernetes.io/name: llama-server
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: embeddinggemma-2
-        app.kubernetes.io/instance: llama-server
-        app.kubernetes.io/name: llama-server
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: llama-server
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1000
-        fsGroupChangePolicy: OnRootMismatch
-        runAsGroup: 1000
-        runAsNonRoot: true
-        runAsUser: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-              - key: node-role.kubernetes.io/control-plane
-                operator: DoesNotExist
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - podAffinityTerm:
-              labelSelector:
-                matchExpressions:
-                - key: app.kubernetes.io/controller
-                  operator: In
-                  values:
-                  - embeddinggemma-2
-              topologyKey: kubernetes.io/hostname
-            weight: 100
-      containers: 
-        - args:
-          - -m
-          - /models/embeddinggemma-2-Q8_0.gguf
-          - --alias
-          - embeddinggemma-2:latest
-          - --embeddings
-          - --pooling
-          - mean
-          - --embd-normalize
-          - "2"
-          - --flash-attn
-          - auto
-          - --host
-          - 0.0.0.0
-          - --port
-          - "8081"
-          - --threads
-          - "2"
-          - --threads-batch
-          - "2"
-          - --ctx-size
-          - "8192"
-          - --batch-size
-          - "4096"
-          - --ubatch-size
-          - "4096"
-          - --parallel
-          - "1"
-          - --cont-batching
-          - --load-mode
-          - none
-          - --metrics
-          - --api-key
-          - $(LLAMA_API_KEY)
-          - --cors-origins
-          - localhost
-          env:
-          - name: LLAMA_API_KEY
-            valueFrom:
-              secretKeyRef:
-                key: api-key
-                name: llama-server-secret
-          - name: TZ
-            value: America/Chicago
-          image: ghcr.io/ggml-org/llama.cpp:server-b13499@sha256:1643806f19c11bb7fbc84716d09ca3a7ee66b39b944e53d05e84e7e8d04340c6
-          livenessProbe:
-            failureThreshold: 5
-            httpGet:
-              path: /health
-              port: 8081
-            initialDelaySeconds: 60
-            periodSeconds: 15
-            timeoutSeconds: 5
-          name: main
-          readinessProbe:
-            failureThreshold: 3
-            httpGet:
-              path: /health
-              port: 8081
-            initialDelaySeconds: 20
-            periodSeconds: 10
-            timeoutSeconds: 5
-          resources:
-            limits:
-              cpu: 2500m
-              memory: 3Gi
-            requests:
-              cpu: 100m
-              memory: 1Gi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /models
-            name: embeddinggemma-2-model
-            readOnly: true
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - image:
-            reference: harbor.alexlebens.dev/models/embeddinggemma-2:Q8_0
-          name: embeddinggemma-2-model
         - emptyDir: {}
           name: tmp
 ---
