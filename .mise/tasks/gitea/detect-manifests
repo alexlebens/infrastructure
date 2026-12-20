@@ -8,6 +8,7 @@ MANIFEST_DIR="${MANIFEST_DIR:-}"
 CLUSTER_ARG=""
 CLUSTER="${CLUSTER:-}"
 RENDER_ALL="${RENDER_ALL:-false}"
+TARGET_CHARTS="${TARGET_CHARTS:-}"
 DIFF_TARGET="${DIFF_TARGET:-}"
 LIST_CLUSTERS="${LIST_CLUSTERS:-false}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
@@ -29,6 +30,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --render-all)
       RENDER_ALL="$2"
+      shift 2
+      ;;
+    --charts)
+      TARGET_CHARTS="$2"
       shift 2
       ;;
     --diff-target)
@@ -76,6 +81,22 @@ pushd "${MAIN_DIR}" > /dev/null
 _discover_cluster_render_dirs() {
   local target_cluster="$1"
   local render_dirs=""
+
+  if [ -n "${TARGET_CHARTS}" ]; then
+    local MATCHED_CHARTS=()
+    local normalized_charts
+    normalized_charts="$(echo "${TARGET_CHARTS}" | tr ',' ' ' | xargs)"
+    for D in ${normalized_charts}; do
+      if [ -f "clusters/${target_cluster}/helm/${D}/Chart.yaml" ] || { [ -n "${MANIFEST_DIR}" ] && [ -d "${MANIFEST_DIR}/clusters/${target_cluster}/manifests/${D}" ]; }; then
+        MATCHED_CHARTS+=("${D}")
+      fi
+    done
+    if [ ${#MATCHED_CHARTS[@]} -gt 0 ]; then
+      echo ">> Targeted chart(s) matched in clusters/${target_cluster}: ${MATCHED_CHARTS[*]}"
+    fi
+    CLUSTER_RENDER_DIR="${MATCHED_CHARTS[*]:-}"
+    return 0
+  fi
 
   if [[ "${RENDER_ALL}" == "true" ]]; then
     if [ -d "clusters/${target_cluster}/helm" ]; then
@@ -136,7 +157,7 @@ if [[ "${LIST_CLUSTERS}" == "true" ]]; then
   CANDIDATE_CLUSTERS=""
   if [[ "${CLUSTER}" != "all" ]]; then
     CANDIDATE_CLUSTERS="${CLUSTER}"
-  elif [[ "${RENDER_ALL}" == "true" ]]; then
+  elif [[ "${RENDER_ALL}" == "true" || -n "${TARGET_CHARTS}" ]]; then
     if [ -d "clusters" ]; then
       CANDIDATE_CLUSTERS=$(find clusters -mindepth 3 -maxdepth 3 -type d -path 'clusters/*/helm/*' | awk -F/ '{print $2}' | sort -u || true)
     fi
