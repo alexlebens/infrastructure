@@ -388,6 +388,65 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/controller: metrics
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.4.0
+  namespace: tubearchivist
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: metrics
+      app.kubernetes.io/instance: tubearchivist
+      app.kubernetes.io/name: tubearchivist
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: metrics
+        app.kubernetes.io/instance: tubearchivist
+        app.kubernetes.io/name: tubearchivist
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: tubearchivist
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - --es.uri=https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
+          - --es.ssl-skip-verify
+          image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6
+          name: main
+          resources:
+            requests:
+              cpu: 1m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: tubearchivist-main
   labels:
     app.kubernetes.io/controller: main
@@ -610,65 +669,6 @@ spec:
           persistentVolumeClaim:
             claimName: tubearchivist-nfs-storage
 ---
-# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: tubearchivist-metrics
-  labels:
-    app.kubernetes.io/controller: metrics
-    app.kubernetes.io/instance: tubearchivist
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tubearchivist
-    helm.sh/chart: tubearchivist-5.4.0
-  namespace: tubearchivist
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: metrics
-      app.kubernetes.io/instance: tubearchivist
-      app.kubernetes.io/name: tubearchivist
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: metrics
-        app.kubernetes.io/instance: tubearchivist
-        app.kubernetes.io/name: tubearchivist
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: tubearchivist
-      automountServiceAccountToken: false
-      securityContext: 
-        runAsGroup: 65534
-        runAsNonRoot: true
-        runAsUser: 65534
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - args:
-          - --es.uri=https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
-          - --es.ssl-skip-verify
-          image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6
-          name: main
-          resources:
-            requests:
-              cpu: 1m
-              memory: 16Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
----
 # Source: tubearchivist/charts/valkey/charts/valkey/templates/statefulset.yaml
 apiVersion: apps/v1
 kind: StatefulSet
@@ -697,7 +697,7 @@ spec:
     spec:
       accessModes: 
         - ReadWriteOnce
-      storageClassName: "local-path"
+      storageClassName: "local-storage"
       resources:
         requests:
           storage: "1Gi"
@@ -1408,30 +1408,6 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: tubearchivist-metrics
-  labels:
-    app.kubernetes.io/instance: tubearchivist
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tubearchivist
-    helm.sh/chart: tubearchivist-5.4.0
-  namespace: tubearchivist
-spec:
-  jobLabel: app.kubernetes.io/name
-  namespaceSelector:
-    matchNames:
-      - tubearchivist
-  selector:
-    matchLabels:
-      app.kubernetes.io/service: tubearchivist-metrics
-      app.kubernetes.io/name: tubearchivist
-      app.kubernetes.io/instance: tubearchivist
-  endpoints:
-    - port: metrics
----
-# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
   name: tubearchivist-oauth
   labels:
     app.kubernetes.io/instance: tubearchivist
@@ -1451,6 +1427,30 @@ spec:
       app.kubernetes.io/instance: tubearchivist
   endpoints:
     - port: oauth-metrics
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.4.0
+  namespace: tubearchivist
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - tubearchivist
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: tubearchivist-metrics
+      app.kubernetes.io/name: tubearchivist
+      app.kubernetes.io/instance: tubearchivist
+  endpoints:
+    - port: metrics
 ---
 # Source: tubearchivist/charts/valkey/charts/valkey/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
