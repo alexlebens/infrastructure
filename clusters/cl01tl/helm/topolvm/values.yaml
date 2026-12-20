@@ -1,0 +1,115 @@
+topolvm:
+  image:
+    repository: ghcr.io/topolvm/topolvm-with-sidecar
+    reference: 0.43.0@sha256:a64761f0f070d9f2f4f20358c7e2b2eb59cbfbdc02815fb6398dd4393a940984
+  scheduler:
+    enabled: false
+  lvmd:
+    managed: true
+    deviceClasses:
+      - name: ssd
+        volume-group: topolvm-vg
+        default: true
+        type: thin
+        thin-pool:
+          name: thin-pool
+          overprovision-ratio: 10.0
+        spare-gb: 10
+    tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: PreferNoSchedule
+    nodeSelector:
+      topolvm-node: topolvm-node
+    additionalVolumes:
+      - name: dev
+        hostPath:
+          path: /dev
+          type: Directory
+    initContainers:
+      - name: init-thin-pool
+        image: ghcr.io/topolvm/topolvm-with-sidecar:0.43.0@sha256:a64761f0f070d9f2f4f20358c7e2b2eb59cbfbdc02815fb6398dd4393a940984
+        command:
+          - sh
+          - -ec
+          - if ! lvs --noheadings topolvm-vg/thin-pool >/dev/null 2>&1; then lvcreate --yes --type thin-pool -l 95%FREE
+            -n thin-pool topolvm-vg; fi
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        volumeMounts:
+          - name: dev
+            mountPath: /dev
+    prometheus:
+      podMonitor:
+        enabled: true
+  node:
+    prometheus:
+      podMonitor:
+        enabled: true
+    tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: PreferNoSchedule
+    nodeSelector:
+      topolvm-node: topolvm-node
+  controller:
+    replicaCount: 2
+    storageCapacityTracking:
+      enabled: true
+    prometheus:
+      podMonitor:
+        enabled: true
+  resources:
+    topolvm_node:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    csi_registrar:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+    liveness_probe:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+    topolvm_controller:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    csi_provisioner:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    csi_resizer:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    csi_snapshotter:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    lvmd:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+  storageClasses:
+    - name: local-storage
+      storageClass:
+        fsType: xfs
+        isDefaultClass: false
+        volumeBindingMode: WaitForFirstConsumer
+        allowVolumeExpansion: true
+        additionalParameters:
+          topolvm.io/device-class: ssd
+  webhook:
+    certManager: true
+    podMutatingWebhook:
+      enabled: false
+  cert-manager:
+    enabled: false
+  snapshot:
+    enabled: true
