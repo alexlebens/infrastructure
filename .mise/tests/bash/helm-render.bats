@@ -112,7 +112,7 @@ exit 0
   assert_output "4"
 }
 
-@test "render_helm_chart: strips trailing blank lines before document separators to match Kargo" {
+@test "render_helm_chart: preserves raw helm template output to match Kargo" {
   cat > "${HELM_FIXTURE}" <<'EOF'
 ---
 apiVersion: v1
@@ -137,6 +137,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: first
+
+
 ---
 apiVersion: v1
 kind: ConfigMap
