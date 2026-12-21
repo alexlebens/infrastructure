@@ -49,7 +49,7 @@ talosctl gen config cl01tl https://cl01tl-api.alexlebens.dev:6443 \
   --config-patch @talos/patches/common.yaml \
   --config-patch @clusters/cl01tl/talos/patches/common.yaml \
   --config-patch @talos/patches/rook-osd-node.yaml \
-  --config-patch @talos/patches/local-storage-node.yaml \
+  --config-patch @talos/patches/topolvm-node.yaml \
   --output-types worker \
   --output clusters/cl01tl/talos/generated/nuc-worker.yaml
 rm -f /tmp/cl01tl-secrets.yaml
