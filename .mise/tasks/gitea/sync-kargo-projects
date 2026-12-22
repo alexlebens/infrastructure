@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Generate Kargo Project, ProjectConfig, Secret, PromotionTask, Warehouse, and Stage manifests.
+
+Scans clusters/<cluster>/helm/<chart>/ across the repository and writes
+deterministic multi-document YAML targeting the hub cluster (cl01tl), where
+Kargo and its CRDs run.
+
+Per-chart overrides are read from `common-helpers.kargo` (or top-level `kargo`
+once common-helpers stops rendering Kargo CRDs) in each chart's `values.yaml`:
+
+  kargo:
+    enabled: true                            # default: true (set false to skip)
+    namespace: kube-system                   # default: <chart>
+    promotionTask: render-helm-chart-no-sync # default: render-helm-chart
+    autoPromote: true                        # default: true
+    argocdApp: cl02tl-cilium                 # default: <chart> on hub, <cluster>-<chart> elsewhere
+    interval: 24h                            # default: 24h
+    discoveryLimit: 3                        # default: 3
+    chartName: ""                            # default: <chart>
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULT_REPO_URL = "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+DEFAULT_SOURCE_BRANCH = "main"
+DEFAULT_TARGET_BRANCH = "manifests"
+DEFAULT_HUB_CLUSTER = "cl01tl"
+DEFAULT_OUTPUT_REL = "clusters/cl01tl/manifests/kargo-projects"
+
+COMMON_LABELS = {
+    "app.kubernetes.io/instance": "kargo",
+    "app.kubernetes.io/part-of": "kargo",
+}
+
+PROMOTION_TASKS = (
+    ("render-helm-chart", True),
+    ("render-helm-chart-no-sync", False),
+)
+
+
+def labels(name: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    merged = {"app.kubernetes.io/name": name, **COMMON_LABELS}
+    if extra:
+        merged.update(extra)
+    return merged
+
+
+def dump_docs(docs: list[dict[str, Any]]) -> str:
+    return "\n---\n".join(yaml.safe_dump(doc, sort_keys=False).rstrip() for doc in docs) + "\n"
+
+
+def load_chart_kargo_config(chart_dir: Path) -> dict[str, Any]:
+    values_file = chart_dir / "values.yaml"
+    if not values_file.is_file():
+        return {}
+    raw = yaml.safe_load(values_file.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        return {}
+
+    # Prefer top-level `kargo` only when it looks like our lightweight metadata block
+    # (i.e. not the Kargo Helm chart's own `values.yaml` with `global`/`api`/`controller`).
+    top_kargo = raw.get("kargo")
+    if isinstance(top_kargo, dict) and not ({"global", "api", "controller"} & top_kargo.keys()):
+        return top_kargo
+
+    helper_kargo = (raw.get("common-helpers") or {}).get("kargo")
+    if isinstance(helper_kargo, dict):
+        return helper_kargo
+
+    return {}
+
+
+def build_project_docs(cluster: str) -> dict[str, list[dict[str, Any]]]:
+    return {
+        "project.yaml": [
+            {
+                "apiVersion": "kargo.akuity.io/v1alpha1",
+                "kind": "Project",
+                "metadata": {
+                    "name": cluster,
+                    "labels": labels(cluster),
+                    "annotations": {"argocd.argoproj.io/sync-wave": "-1"},
+                },
+            }
+        ],
+        "project-config.yaml": [
+            {
+                "apiVersion": "kargo.akuity.io/v1alpha1",
+                "kind": "ProjectConfig",
+                "metadata": {
+                    "name": cluster,
+                    "namespace": cluster,
+                    "labels": labels(cluster),
+                    "annotations": {"argocd.argoproj.io/sync-wave": "0"},
+                },
+                "spec": {
+                    "webhookReceivers": [
+                        {
+                            "name": "gitea",
+                            "gitea": {"secretRef": {"name": "kargo-gitea-webhook-secret"}},
+                        }
+                    ],
+                    "promotionPolicies": [
+                        {
+                            "stageSelector": {
+                                "matchLabels": {"homelab.alexlebens.dev/auto-promote": "true"}
+                            },
+                            "autoPromotionEnabled": True,
+                        }
+                    ],
+                },
+            }
+        ],
+        "password.yaml": [
+            {
+                "apiVersion": "generators.external-secrets.io/v1alpha1",
+                "kind": "Password",
+                "metadata": {
+                    "name": "kargo-gitea-webhook-password",
+                    "namespace": cluster,
+                    "labels": labels("kargo-gitea-webhook-password"),
+                    "annotations": {"argocd.argoproj.io/sync-wave": "0"},
+                },
+                "spec": {
+                    "length": 32,
+                    "digits": 8,
+                    "symbols": 0,
+                    "noUpper": False,
+                    "allowRepeat": True,
+                },
+            }
+        ],
+        "external-secret.yaml": [
+            {
+                "apiVersion": "external-secrets.io/v1",
+                "kind": "ExternalSecret",
+                "metadata": {
+                    "name": "kargo-gitea-webhook-secret",
+                    "namespace": cluster,
+                    "labels": labels("kargo-gitea-webhook-secret"),
+                    "annotations": {"argocd.argoproj.io/sync-wave": "0"},
+                },
+                "spec": {
+                    "refreshInterval": "0",
+                    "target": {
+                        "name": "kargo-gitea-webhook-secret",
+                        "creationPolicy": "Owner",
+                        "template": {
+                            "metadata": {"labels": {"kargo.akuity.io/cred-type": "generic"}},
+                            "data": {"secret": "{{ .password }}"},
+                        },
+                    },
+                    "dataFrom": [
+                        {
+                            "sourceRef": {
+                                "generatorRef": {
+                                    "apiVersion": "generators.external-secrets.io/v1alpha1",
+                                    "kind": "Password",
+                                    "name": "kargo-gitea-webhook-password",
+                                }
+                            }
+                        }
+                    ],
+                },
+            }
+        ],
+        "promotion-task.yaml": [
+            build_promotion_task(cluster, task_name, with_sync)
+            for task_name, with_sync in PROMOTION_TASKS
+        ],
+    }
+
+
+def build_promotion_task(cluster: str, task_name: str, with_sync: bool) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = [
+        {
+            "uses": "git-clone",
+            "retry": {"errorThreshold": 3, "timeout": "10m"},
+            "config": {
+                "repoURL": "${{ vars.repoURL }}",
+                "blobless": True,
+                "checkout": [
+                    {
+                        "commit": "${{ commitFrom(vars.repoURL).ID }}",
+                        "path": "./src",
+                        "sparse": [f"clusters/{cluster}/helm/${{{{ vars.chartName }}}}"],
+                    },
+                    {
+                        "branch": "${{ vars.targetBranch }}",
+                        "path": "./out",
+                        "sparse": [f"clusters/{cluster}/manifests/${{{{ vars.chartName }}}}"],
+                    },
+                ],
+            },
+        },
+        {
+            "uses": "git-clear",
+            "config": {"path": f"./out/clusters/{cluster}/manifests/${{{{ vars.chartName }}}}"},
+        },
+        {
+            "uses": "yaml-parse",
+            "as": "api",
+            "config": {
+                "path": f"./src/clusters/{cluster}/api-versions.yaml",
+                "outputs": [
+                    {"name": "kubeVersion", "fromExpression": "kubeVersion"},
+                    {"name": "apiVersions", "fromExpression": "apiVersions"},
+                ],
+            },
+        },
+        {
+            "uses": "helm-template",
+            "config": {
+                "path": f"./src/clusters/{cluster}/helm/${{{{ vars.chartName }}}}",
+                "releaseName": "${{ vars.chartName }}",
+                "namespace": "${{ vars.namespace }}",
+                "includeCRDs": True,
+                "buildDependencies": True,
+                "kubeVersion": "${{ task.outputs.api.kubeVersion }}",
+                "apiVersions": "${{ task.outputs.api.apiVersions }}",
+                "outPath": f"./out/clusters/{cluster}/manifests/${{{{ vars.chartName }}}}/manifests.yaml",
+            },
+        },
+        {
+            "uses": "git-commit",
+            "as": "commit",
+            "config": {
+                "path": "./out",
+                "message": "chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID }})",
+            },
+        },
+        {
+            "uses": "git-push",
+            "as": "push",
+            "retry": {"errorThreshold": 3, "timeout": "5m"},
+            "config": {"path": "./out", "targetBranch": "${{ vars.targetBranch }}"},
+        },
+    ]
+
+    if with_sync:
+        steps.append(
+            {
+                "uses": "argocd-update",
+                "config": {"apps": [{"name": "${{ vars.argocdApp }}", "namespace": "argocd"}]},
+            }
+        )
+
+    return {
+        "apiVersion": "kargo.akuity.io/v1alpha1",
+        "kind": "PromotionTask",
+        "metadata": {
+            "name": task_name,
+            "namespace": cluster,
+            "labels": labels(task_name),
+            "annotations": {"argocd.argoproj.io/sync-wave": "0"},
+        },
+        "spec": {
+            "vars": [
+                {"name": name}
+                for name in (
+                    "repoURL",
+                    "sourceBranch",
+                    "targetBranch",
+                    "chartName",
+                    "namespace",
+                    "argocdApp",
+                )
+            ],
+            "steps": steps,
+        },
+    }
+
+
+def build_stage_docs(
+    cluster: str,
+    hub_cluster: str,
+    chart_dir_name: str,
+    cfg: dict[str, Any],
+    repo_url: str,
+    source_branch: str,
+    target_branch: str,
+) -> list[dict[str, Any]]:
+    chart_name = str(cfg.get("chartName") or chart_dir_name)
+    namespace = str(cfg.get("namespace") or chart_dir_name)
+    default_app = chart_dir_name if cluster == hub_cluster else f"{cluster}-{chart_dir_name}"
+    argocd_app = str(cfg.get("argocdApp") or default_app)
+    promotion_task = str(cfg.get("promotionTask") or "render-helm-chart")
+    auto_promote = bool(cfg.get("autoPromote", True))
+    interval = str(cfg.get("interval") or "24h")
+    discovery_limit = int(cfg.get("discoveryLimit", 3))
+
+    warehouse = {
+        "apiVersion": "kargo.akuity.io/v1alpha1",
+        "kind": "Warehouse",
+        "metadata": {
+            "name": chart_name,
+            "namespace": cluster,
+            "labels": labels(chart_name),
+        },
+        "spec": {
+            "freightCreationPolicy": "Automatic",
+            "interval": interval,
+            "subscriptions": [
+                {
+                    "git": {
+                        "repoURL": repo_url,
+                        "branch": source_branch,
+                        "discoveryLimit": discovery_limit,
+                        "includePaths": [f"clusters/{cluster}/helm/{chart_name}"],
+                    }
+                }
+            ],
+        },
+    }
+
+    stage = {
+        "apiVersion": "kargo.akuity.io/v1alpha1",
+        "kind": "Stage",
+        "metadata": {
+            "name": chart_name,
+            "namespace": cluster,
+            "labels": labels(
+                chart_name,
+                {"homelab.alexlebens.dev/auto-promote": str(auto_promote).lower()},
+            ),
+        },
+        "spec": {
+            "requestedFreight": [
+                {
+                    "origin": {"kind": "Warehouse", "name": chart_name},
+                    "sources": {"direct": True},
+                }
+            ],
+            "promotionTemplate": {
+                "spec": {
+                    "steps": [
+                        {
+                            "task": {"name": promotion_task},
+                            "vars": [
+                                {"name": "repoURL", "value": repo_url},
+                                {"name": "sourceBranch", "value": source_branch},
+                                {"name": "targetBranch", "value": target_branch},
+                                {"name": "chartName", "value": chart_name},
+                                {"name": "namespace", "value": namespace},
+                                {"name": "argocdApp", "value": argocd_app},
+                            ],
+                        }
+                    ]
+                }
+            },
+        },
+    }
+
+    return [warehouse, stage]
+
+
+def discover_clusters(clusters_root: Path, requested: str) -> list[Path]:
+    candidates = sorted(
+        path
+        for path in clusters_root.iterdir()
+        if path.is_dir() and (path / "helm").is_dir()
+    )
+    if requested != "all":
+        candidates = [path for path in candidates if path.name == requested]
+    return candidates
+
+
+def render_tree(
+    clusters_root: Path,
+    hub_cluster: str,
+    requested_cluster: str,
+    repo_url: str,
+    source_branch: str,
+    target_branch: str,
+) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for cluster_path in discover_clusters(clusters_root, requested_cluster):
+        cluster = cluster_path.name
+        for rel_name, docs in build_project_docs(cluster).items():
+            files[f"{cluster}/{rel_name}"] = dump_docs(docs)
+
+        helm_dir = cluster_path / "helm"
+        for chart_dir in sorted(p for p in helm_dir.iterdir() if p.is_dir()):
+            if not (chart_dir / "Chart.yaml").is_file():
+                continue
+            cfg = load_chart_kargo_config(chart_dir)
+            if cfg.get("enabled") is False:
+                continue
+            docs = build_stage_docs(
+                cluster=cluster,
+                hub_cluster=hub_cluster,
+                chart_dir_name=chart_dir.name,
+                cfg=cfg,
+                repo_url=repo_url,
+                source_branch=source_branch,
+                target_branch=target_branch,
+            )
+            files[f"{cluster}/stages/{chart_dir.name}.yaml"] = dump_docs(docs)
+    return files
+
+
+def write_github_output(key: str, value: str) -> None:
+    output_file = os.environ.get("GITHUB_OUTPUT")
+    if output_file:
+        with open(output_file, "a", encoding="utf-8") as handle:
+            handle.write(f"{key}={value}\n")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--clusters-root",
+        type=Path,
+        default=Path("clusters"),
+        help="Path to clusters/ directory (default: clusters)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path(DEFAULT_OUTPUT_REL),
+        help=f"Output directory for generated manifests (default: {DEFAULT_OUTPUT_REL})",
+    )
+    parser.add_argument(
+        "--cluster",
+        default="all",
+        help="Cluster name to render, or 'all' (default: all)",
+    )
+    parser.add_argument("--hub-cluster", default=DEFAULT_HUB_CLUSTER)
+    parser.add_argument("--repo-url", default=DEFAULT_REPO_URL)
+    parser.add_argument("--source-branch", default=DEFAULT_SOURCE_BRANCH)
+    parser.add_argument("--target-branch", default=DEFAULT_TARGET_BRANCH)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be written without modifying disk",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    if not args.clusters_root.is_dir():
+        print(f"error: clusters root not found: {args.clusters_root}", file=sys.stderr)
+        return 1
+
+    rendered = render_tree(
+        clusters_root=args.clusters_root,
+        hub_cluster=args.hub_cluster,
+        requested_cluster=args.cluster,
+        repo_url=args.repo_url,
+        source_branch=args.source_branch,
+        target_branch=args.target_branch,
+    )
+
+    if args.dry_run:
+        clusters = sorted({rel.split("/", 1)[0] for rel in rendered})
+        print(f"Would generate {len(rendered)} files for cluster(s): {', '.join(clusters)}")
+        for rel in sorted(rendered):
+            print(f"  {args.output_dir / rel}")
+        return 0
+
+    existing: dict[str, str] = {}
+    if args.output_dir.is_dir():
+        for path in args.output_dir.rglob("*.yaml"):
+            rel = path.relative_to(args.output_dir).as_posix()
+            if args.cluster != "all" and not rel.startswith(f"{args.cluster}/"):
+                continue
+            existing[rel] = path.read_text(encoding="utf-8")
+
+    changed = existing != rendered
+    write_github_output("changes-detected", "true" if changed else "false")
+    write_github_output("file-count", str(len(rendered)))
+
+    if not changed:
+        print(">> No Kargo project/stage manifest changes detected.")
+        return 0
+
+    if args.cluster == "all":
+        if args.output_dir.exists():
+            shutil.rmtree(args.output_dir)
+    else:
+        cluster_out = args.output_dir / args.cluster
+        if cluster_out.exists():
+            shutil.rmtree(cluster_out)
+
+    for rel, content in sorted(rendered.items()):
+        dest = args.output_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+
+    print(f">> Generated {len(rendered)} Kargo manifest file(s) in {args.output_dir}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
