@@ -86,6 +86,25 @@ data:
 kind: PersistentVolumeClaim
 apiVersion: v1
 metadata:
+  name: searxng-api-data
+  labels:
+    app.kubernetes.io/instance: searxng
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: searxng
+    helm.sh/chart: searxng-5.4.0
+  namespace: searxng
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "5Gi"
+  storageClassName: "ceph-block"
+---
+# Source: searxng/charts/searxng/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
   name: searxng-browser-data
   labels:
     app.kubernetes.io/instance: searxng
@@ -121,23 +140,28 @@ spec:
   storageClassName: "ceph-block"
 ---
 # Source: searxng/charts/searxng/templates/common.yaml
-kind: PersistentVolumeClaim
 apiVersion: v1
+kind: Service
 metadata:
-  name: searxng-api-data
+  name: searxng-api
   labels:
     app.kubernetes.io/instance: searxng
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: searxng
+    app.kubernetes.io/service: searxng-api
     helm.sh/chart: searxng-5.4.0
   namespace: searxng
 spec:
-  accessModes:
-    - "ReadWriteOnce"
-  resources:
-    requests:
-      storage: "5Gi"
-  storageClassName: "ceph-block"
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: api
+    app.kubernetes.io/instance: searxng
+    app.kubernetes.io/name: searxng
 ---
 # Source: searxng/charts/searxng/templates/common.yaml
 apiVersion: v1
@@ -168,30 +192,6 @@ spec:
       name: oauth-metrics
   selector:
     app.kubernetes.io/controller: browser
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/name: searxng
----
-# Source: searxng/charts/searxng/templates/common.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: searxng-api
-  labels:
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: searxng
-    app.kubernetes.io/service: searxng-api
-    helm.sh/chart: searxng-5.4.0
-  namespace: searxng
-spec:
-  type: ClusterIP
-  ports:
-    - port: 8080
-      targetPort: 8080
-      protocol: TCP
-      name: http
-  selector:
-    app.kubernetes.io/controller: api
     app.kubernetes.io/instance: searxng
     app.kubernetes.io/name: searxng
 ---
@@ -1062,37 +1062,6 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: searxng-api
-  labels:
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: searxng
-    helm.sh/chart: searxng-5.4.0
-  namespace: searxng
-spec:
-  jobLabel: app.kubernetes.io/name
-  namespaceSelector:
-    matchNames:
-      - searxng
-  selector:
-    matchLabels:
-      app.kubernetes.io/service: searxng-api
-      app.kubernetes.io/name: searxng
-      app.kubernetes.io/instance: searxng
-  endpoints:
-    - basicAuth:
-        password:
-          key: metrics-password
-          name: searxng-browser-metrics-credentials
-        username:
-          key: metrics-username
-          name: searxng-browser-metrics-credentials
-      port: http
----
-# Source: searxng/charts/searxng/templates/common.yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
   name: searxng-browser
   labels:
     app.kubernetes.io/instance: searxng
@@ -1121,60 +1090,33 @@ spec:
       port: http
     - port: oauth-metrics
 ---
-# Source: searxng/charts/common-helpers/templates/stage.yaml
-apiVersion: kargo.akuity.io/v1alpha1
-kind: Stage
+# Source: searxng/charts/searxng/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
 metadata:
-  name: searxng
-  namespace: cl01tl
+  name: searxng-api
   labels:
-    app.kubernetes.io/name: searxng
     app.kubernetes.io/instance: searxng
-    app.kubernetes.io/part-of: searxng
-    homelab.alexlebens.dev/auto-promote: "true"
-spec:
-  requestedFreight:
-    - origin:
-        kind: Warehouse
-        name: searxng
-      sources:
-        direct: true
-  promotionTemplate:
-    spec:
-      steps:
-        - task:
-            name: render-helm-chart
-          vars:
-            - name: repoURL
-              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
-            - name: sourceBranch
-              value: "main"
-            - name: targetBranch
-              value: "manifests"
-            - name: chartName
-              value: "searxng"
-            - name: namespace
-              value: "searxng"
-            - name: argocdApp
-              value: "searxng"
----
-# Source: searxng/charts/common-helpers/templates/warehouse.yaml
-apiVersion: kargo.akuity.io/v1alpha1
-kind: Warehouse
-metadata:
-  name: searxng
-  namespace: cl01tl
-  labels:
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: searxng
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/part-of: searxng
+    helm.sh/chart: searxng-5.4.0
+  namespace: searxng
 spec:
-  freightCreationPolicy: Automatic
-  interval: 24h
-  subscriptions:
-    - git:
-        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
-        branch: main
-        discoveryLimit: 3
-        includePaths:
-          - clusters/cl01tl/helm/searxng
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - searxng
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: searxng-api
+      app.kubernetes.io/name: searxng
+      app.kubernetes.io/instance: searxng
+  endpoints:
+    - basicAuth:
+        password:
+          key: metrics-password
+          name: searxng-browser-metrics-credentials
+        username:
+          key: metrics-username
+          name: searxng-browser-metrics-credentials
+      port: http
