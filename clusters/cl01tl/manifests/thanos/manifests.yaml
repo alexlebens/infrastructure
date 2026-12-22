@@ -48,34 +48,6 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: thanos-store
-  labels:
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    app.kubernetes.io/service: thanos-store
-    helm.sh/chart: thanos-5.4.0
-  namespace: thanos
-spec:
-  type: ClusterIP
-  ports:
-    - port: 10901
-      targetPort: 10901
-      protocol: TCP
-      name: grpc
-    - port: 9090
-      targetPort: 9090
-      protocol: TCP
-      name: http
-  selector:
-    app.kubernetes.io/controller: store
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/name: thanos
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: v1
-kind: Service
-metadata:
   name: thanos-compact
   labels:
     app.kubernetes.io/instance: thanos
@@ -147,6 +119,116 @@ spec:
     app.kubernetes.io/controller: query-frontend
     app.kubernetes.io/instance: thanos
     app.kubernetes.io/name: thanos
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-store
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    app.kubernetes.io/service: thanos-store
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  type: ClusterIP
+  ports:
+    - port: 10901
+      targetPort: 10901
+      protocol: TCP
+      name: grpc
+    - port: 9090
+      targetPort: 9090
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: store
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/name: thanos
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thanos-query
+  labels:
+    app.kubernetes.io/controller: query
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: query
+      app.kubernetes.io/instance: thanos
+      app.kubernetes.io/name: thanos
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: query
+        app.kubernetes.io/instance: thanos
+        app.kubernetes.io/name: thanos
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thanos
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1001
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - query
+          - --http-address=0.0.0.0:9090
+          - --grpc-address=0.0.0.0:10901
+          - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
+          - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
+          - --query.replica-label=prometheus
+          - --query.auto-downsampling
+          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+          resources:
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+            requests:
+              cpu: 5m
+              memory: 25Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: tmp
 ---
 # Source: thanos/charts/thanos/templates/common.yaml
 apiVersion: apps/v1
@@ -233,186 +315,6 @@ spec:
           - mountPath: /tmp
             name: tmp
       volumes: 
-        - emptyDir: {}
-          name: tmp
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: thanos-query
-  labels:
-    app.kubernetes.io/controller: query
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    helm.sh/chart: thanos-5.4.0
-  namespace: thanos
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: RollingUpdate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: query
-      app.kubernetes.io/instance: thanos
-      app.kubernetes.io/name: thanos
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: query
-        app.kubernetes.io/instance: thanos
-        app.kubernetes.io/name: thanos
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: thanos
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1001
-        runAsGroup: 1001
-        runAsNonRoot: true
-        runAsUser: 1001
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - args:
-          - query
-          - --http-address=0.0.0.0:9090
-          - --grpc-address=0.0.0.0:10901
-          - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
-          - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
-          - --query.replica-label=prometheus
-          - --query.auto-downsampling
-          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
-          livenessProbe:
-            httpGet:
-              path: /-/healthy
-              port: 9090
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /-/ready
-              port: 9090
-          resources:
-            limits:
-              cpu: 1000m
-              memory: 2Gi
-            requests:
-              cpu: 5m
-              memory: 25Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - emptyDir: {}
-          name: tmp
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: thanos-store
-  labels:
-    app.kubernetes.io/controller: store
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    helm.sh/chart: thanos-5.4.0
-  namespace: thanos
-spec:
-  revisionHistoryLimit: 3
-  replicas: 
-  podManagementPolicy: OrderedReady
-  updateStrategy:
-    type: RollingUpdate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: store
-      app.kubernetes.io/instance: thanos
-      app.kubernetes.io/name: thanos
-  serviceName: thanos
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: store
-        app.kubernetes.io/instance: thanos
-        app.kubernetes.io/name: thanos
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: thanos
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1001
-        fsGroupChangePolicy: OnRootMismatch
-        runAsGroup: 1001
-        runAsNonRoot: true
-        runAsUser: 1001
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - args:
-          - store
-          - --http-address=0.0.0.0:9090
-          - --grpc-address=0.0.0.0:10901
-          - --data-dir=/var/thanos/store
-          - --objstore.config-file=/etc/thanos/thanos.yaml
-          - --index-cache-size=1GB
-          - --chunk-pool-size=2GB
-          - --store.grpc.series-max-concurrency=40
-          - --max-time=-13d
-          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
-          livenessProbe:
-            httpGet:
-              path: /-/healthy
-              port: 9090
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /-/ready
-              port: 9090
-          resources:
-            limits:
-              cpu: 1000m
-              memory: 4Gi
-            requests:
-              cpu: 5m
-              memory: 45Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /etc/thanos/thanos.yaml
-            name: objstore-config
-            readOnly: true
-            subPath: thanos.yaml
-          - mountPath: /var/thanos/store
-            name: store-cache
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - name: objstore-config
-          secret:
-            secretName: thanos-objstore
-        - emptyDir: {}
-          name: store-cache
         - emptyDir: {}
           name: tmp
 ---
@@ -514,6 +416,104 @@ spec:
         - name: objstore-config
           secret:
             secretName: thanos-objstore
+        - emptyDir: {}
+          name: tmp
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-store
+  labels:
+    app.kubernetes.io/controller: store
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  revisionHistoryLimit: 3
+  replicas: 
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: store
+      app.kubernetes.io/instance: thanos
+      app.kubernetes.io/name: thanos
+  serviceName: thanos
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: store
+        app.kubernetes.io/instance: thanos
+        app.kubernetes.io/name: thanos
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thanos
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - store
+          - --http-address=0.0.0.0:9090
+          - --grpc-address=0.0.0.0:10901
+          - --data-dir=/var/thanos/store
+          - --objstore.config-file=/etc/thanos/thanos.yaml
+          - --index-cache-size=1GB
+          - --chunk-pool-size=2GB
+          - --store.grpc.series-max-concurrency=40
+          - --max-time=-13d
+          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+          resources:
+            limits:
+              cpu: 1000m
+              memory: 4Gi
+            requests:
+              cpu: 5m
+              memory: 45Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /etc/thanos/thanos.yaml
+            name: objstore-config
+            readOnly: true
+            subPath: thanos.yaml
+          - mountPath: /var/thanos/store
+            name: store-cache
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: objstore-config
+          secret:
+            secretName: thanos-objstore
+        - emptyDir: {}
+          name: store-cache
         - emptyDir: {}
           name: tmp
 ---
@@ -2647,61 +2647,3 @@ spec:
   endpoints:
     - interval: 30s
       port: http
----
-# Source: thanos/charts/common-helpers/templates/stage.yaml
-apiVersion: kargo.akuity.io/v1alpha1
-kind: Stage
-metadata:
-  name: thanos
-  namespace: cl01tl
-  labels:
-    app.kubernetes.io/name: thanos
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/part-of: thanos
-    homelab.alexlebens.dev/auto-promote: "true"
-spec:
-  requestedFreight:
-    - origin:
-        kind: Warehouse
-        name: thanos
-      sources:
-        direct: true
-  promotionTemplate:
-    spec:
-      steps:
-        - task:
-            name: render-helm-chart
-          vars:
-            - name: repoURL
-              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
-            - name: sourceBranch
-              value: "main"
-            - name: targetBranch
-              value: "manifests"
-            - name: chartName
-              value: "thanos"
-            - name: namespace
-              value: "thanos"
-            - name: argocdApp
-              value: "thanos"
----
-# Source: thanos/charts/common-helpers/templates/warehouse.yaml
-apiVersion: kargo.akuity.io/v1alpha1
-kind: Warehouse
-metadata:
-  name: thanos
-  namespace: cl01tl
-  labels:
-    app.kubernetes.io/name: thanos
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/part-of: thanos
-spec:
-  freightCreationPolicy: Automatic
-  interval: 24h
-  subscriptions:
-    - git:
-        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
-        branch: main
-        discoveryLimit: 3
-        includePaths:
-          - clusters/cl01tl/helm/thanos
