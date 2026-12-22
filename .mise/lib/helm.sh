@@ -210,8 +210,15 @@ render_helm_chart() {
   rm -f "${HELM_ERR_FILE}"
 
   awk '
+    /^# Source: / { is_crd = (index($0, "/crds/") > 0) }
     /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
-    /^---$/ { blank = ""; print; next }
+    /^---$/ {
+      if (is_crd && blank != "") { printf "%s", blank }
+      blank = ""
+      is_crd = 0
+      print
+      next
+    }
     { if (blank != "") { printf "%s", blank; blank = "" } print }
   ' "${RAW_TMP}" > "${OUT_FILE}"
   rm -f "${RAW_TMP}"
