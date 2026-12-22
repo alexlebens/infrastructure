@@ -80,3 +80,74 @@ spec:
           - ServerSideApply=true
           - PruneLast=true
           - RespectIgnoreDifferences=true
+
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: application-set-cl02tl
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: application-set-cl02tl
+    app.kubernetes.io/instance: argocd
+    app.kubernetes.io/part-of: argocd
+spec:
+  syncPolicy:
+    applicationsSync: create-update
+    preserveResourcesOnDeletion: false
+  generators:
+    - git:
+        repoURL: http://gitea-http.gitea:3000/alexlebens/infrastructure
+        revision: manifests
+        directories:
+          - path: clusters/cl02tl/manifests/*
+          - path: clusters/cl02tl/manifests/stack
+            exclude: true
+          - path: clusters/cl02tl/manifests/cilium
+            exclude: true
+          - path: clusters/cl02tl/manifests/coredns
+            exclude: true
+          - path: clusters/cl02tl/manifests/metrics-server
+            exclude: true
+  template:
+    metadata:
+      name: 'cl02tl-{{ `{{path.basename}}` }}'
+      labels:
+        app.kubernetes.io/name: 'cl02tl-{{ `{{path.basename}}` }}'
+        app.kubernetes.io/instance: 'cl02tl-{{ `{{path.basename}}` }}'
+        app.kubernetes.io/part-of: argocd
+    spec:
+      project: default
+      source:
+        repoURL: http://gitea-http.gitea:3000/alexlebens/infrastructure
+        targetRevision: manifests
+        path: '{{ `{{path}}` }}'
+      destination:
+        name: cl02tl
+        namespace: '{{ `{{path.basename}}` }}'
+      revisionHistoryLimit: 3
+      ignoreDifferences:
+        - group: gateway.networking.k8s.io
+          kind: HTTPRoute
+          jqPathExpressions:
+            - .spec.rules[]?.backendRefs[]?.group
+            - .spec.rules[]?.backendRefs[]?.kind
+            - .spec.rules[]?.backendRefs[]?.weight
+            - .spec.rules[]?.matches
+      syncPolicy:
+        automated:
+          enabled: true
+          prune: true
+          selfHeal: false
+        retry:
+          limit: 5
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - CreateNamespace=true
+          - ApplyOutOfSyncOnly=true
+          - ServerSideApply=true
+          - PruneLast=true
+          - RespectIgnoreDifferences=true
