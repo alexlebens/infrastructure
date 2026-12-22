@@ -10589,6 +10589,36 @@ spec:
           kind: Password
           name: kargo-gitea-webhook-password
 ---
+# Source: kargo/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kargo-gitea-webhook-secret
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: kargo-gitea-webhook-secret
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  refreshInterval: "0"
+  target:
+    name: kargo-gitea-webhook-secret
+    creationPolicy: Owner
+    template:
+      metadata:
+        labels:
+          kargo.akuity.io/cred-type: generic
+      data:
+        secret: "{{ .password }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: kargo-gitea-webhook-password
+---
 # Source: kargo/templates/http-route.yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -10757,6 +10787,25 @@ spec:
   noUpper: false
   allowRepeat: true
 ---
+# Source: kargo/templates/password.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: kargo-gitea-webhook-password
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: kargo-gitea-webhook-password
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
 # Source: kargo/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
 apiVersion: pocketid.internal/v1alpha1
 kind: PocketIDOIDCClient
@@ -10855,6 +10904,18 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 ---
+# Source: kargo/templates/project.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Project
+metadata:
+  name: cl02tl
+  labels:
+    app.kubernetes.io/name: cl02tl
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+---
 # Source: kargo/templates/project-config.yaml
 apiVersion: kargo.akuity.io/v1alpha1
 kind: ProjectConfig
@@ -10863,6 +10924,30 @@ metadata:
   namespace: cl01tl
   labels:
     app.kubernetes.io/name: cl01tl
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  webhookReceivers:
+    - name: gitea
+      gitea:
+        secretRef:
+          name: kargo-gitea-webhook-secret
+  promotionPolicies:
+    - stageSelector:
+        matchLabels:
+          homelab.alexlebens.dev/auto-promote: "true"
+      autoPromotionEnabled: true
+---
+# Source: kargo/templates/project-config.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: ProjectConfig
+metadata:
+  name: cl02tl
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: cl02tl
     app.kubernetes.io/instance: kargo
     app.kubernetes.io/part-of: kargo
   annotations:
@@ -11076,6 +11161,157 @@ spec:
         path: ./out
         targetBranch: "${{ vars.targetBranch }}"
 ---
+# Source: kargo/templates/promotion-task.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: render-helm-chart
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: render-helm-chart
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  vars:
+    - name: repoURL
+    - name: sourceBranch
+    - name: targetBranch
+    - name: chartName
+    - name: namespace
+    - name: argocdApp
+  steps:
+    - uses: git-clone
+      retry:
+        errorThreshold: 3
+        timeout: 10m
+      config:
+        repoURL: "${{ vars.repoURL }}"
+        blobless: true
+        checkout:
+          - commit: "${{ commitFrom(vars.repoURL).ID }}"
+            path: ./src
+            sparse:
+              - "clusters/cl02tl/helm/${{ vars.chartName }}"
+          - branch: "${{ vars.targetBranch }}"
+            path: ./out
+            sparse:
+              - "clusters/cl02tl/manifests/${{ vars.chartName }}"
+    - uses: git-clear
+      config:
+        path: "./out/clusters/cl02tl/manifests/${{ vars.chartName }}"
+    - uses: yaml-parse
+      as: api
+      config:
+        path: ./src/clusters/cl02tl/api-versions.yaml
+        outputs:
+          - name: kubeVersion
+            fromExpression: kubeVersion
+          - name: apiVersions
+            fromExpression: apiVersions
+    - uses: helm-template
+      config:
+        path: "./src/clusters/cl02tl/helm/${{ vars.chartName }}"
+        releaseName: "${{ vars.chartName }}"
+        namespace: "${{ vars.namespace }}"
+        includeCRDs: true
+        buildDependencies: true
+        kubeVersion: "${{ task.outputs.api.kubeVersion }}"
+        apiVersions: "${{ task.outputs.api.apiVersions }}"
+        outPath: "./out/clusters/cl02tl/manifests/${{ vars.chartName }}/manifests.yaml"
+    - uses: git-commit
+      as: commit
+      config:
+        path: ./out
+        message: "chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID }})"
+    - uses: git-push
+      as: push
+      retry:
+        errorThreshold: 3
+        timeout: 5m
+      config:
+        path: ./out
+        targetBranch: "${{ vars.targetBranch }}"
+    - uses: argocd-update
+      config:
+        apps:
+          - name: "${{ vars.argocdApp }}"
+            namespace: argocd
+---
+# Source: kargo/templates/promotion-task.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: render-helm-chart-no-sync
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: render-helm-chart-no-sync
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  vars:
+    - name: repoURL
+    - name: sourceBranch
+    - name: targetBranch
+    - name: chartName
+    - name: namespace
+    - name: argocdApp
+  steps:
+    - uses: git-clone
+      retry:
+        errorThreshold: 3
+        timeout: 10m
+      config:
+        repoURL: "${{ vars.repoURL }}"
+        blobless: true
+        checkout:
+          - commit: "${{ commitFrom(vars.repoURL).ID }}"
+            path: ./src
+            sparse:
+              - "clusters/cl02tl/helm/${{ vars.chartName }}"
+          - branch: "${{ vars.targetBranch }}"
+            path: ./out
+            sparse:
+              - "clusters/cl02tl/manifests/${{ vars.chartName }}"
+    - uses: git-clear
+      config:
+        path: "./out/clusters/cl02tl/manifests/${{ vars.chartName }}"
+    - uses: yaml-parse
+      as: api
+      config:
+        path: ./src/clusters/cl02tl/api-versions.yaml
+        outputs:
+          - name: kubeVersion
+            fromExpression: kubeVersion
+          - name: apiVersions
+            fromExpression: apiVersions
+    - uses: helm-template
+      config:
+        path: "./src/clusters/cl02tl/helm/${{ vars.chartName }}"
+        releaseName: "${{ vars.chartName }}"
+        namespace: "${{ vars.namespace }}"
+        includeCRDs: true
+        buildDependencies: true
+        kubeVersion: "${{ task.outputs.api.kubeVersion }}"
+        apiVersions: "${{ task.outputs.api.apiVersions }}"
+        outPath: "./out/clusters/cl02tl/manifests/${{ vars.chartName }}/manifests.yaml"
+    - uses: git-commit
+      as: commit
+      config:
+        path: ./out
+        message: "chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID }})"
+    - uses: git-push
+      as: push
+      retry:
+        errorThreshold: 3
+        timeout: 5m
+      config:
+        path: ./out
+        targetBranch: "${{ vars.targetBranch }}"
+---
 # Source: kargo/charts/kargo/templates/controller/metrics-service-monitor.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -11195,6 +11431,154 @@ spec:
               value: "kargo"
             - name: argocdApp
               value: "kargo"
+---
+# Source: kargo/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: argocd-manager
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: argocd-manager
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: argocd-manager
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "argocd-manager"
+            - name: namespace
+              value: "argocd-manager"
+            - name: argocdApp
+              value: "cl02tl-argocd-manager"
+---
+# Source: kargo/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: cilium
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: cilium
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: cilium
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart-no-sync
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "cilium"
+            - name: namespace
+              value: "kube-system"
+            - name: argocdApp
+              value: "cl02tl-cilium"
+---
+# Source: kargo/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: coredns
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: coredns
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: coredns
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart-no-sync
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "coredns"
+            - name: namespace
+              value: "kube-system"
+            - name: argocdApp
+              value: "cl02tl-coredns"
+---
+# Source: kargo/templates/stage.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: talos
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: talos
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+    homelab.alexlebens.dev/auto-promote: "true"
+spec:
+  requestedFreight:
+    - origin:
+        kind: Warehouse
+        name: talos
+      sources:
+        direct: true
+  promotionTemplate:
+    spec:
+      steps:
+        - task:
+            name: render-helm-chart
+          vars:
+            - name: repoURL
+              value: "https://gitea.alexlebens.dev/alexlebens/infrastructure"
+            - name: sourceBranch
+              value: "main"
+            - name: targetBranch
+              value: "manifests"
+            - name: chartName
+              value: "talos"
+            - name: namespace
+              value: "talos"
+            - name: argocdApp
+              value: "cl02tl-talos"
 ---
 # Source: kargo/charts/kargo/templates/kubernetes-webhooks-server/webhooks.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -11466,3 +11850,87 @@ spec:
         discoveryLimit: 3
         includePaths:
           - clusters/cl01tl/helm/kargo
+---
+# Source: kargo/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: argocd-manager
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: argocd-manager
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl02tl/helm/argocd-manager
+---
+# Source: kargo/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: cilium
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: cilium
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl02tl/helm/cilium
+---
+# Source: kargo/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: coredns
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: coredns
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl02tl/helm/coredns
+---
+# Source: kargo/templates/warehouse.yaml
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: talos
+  namespace: cl02tl
+  labels:
+    app.kubernetes.io/name: talos
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+spec:
+  freightCreationPolicy: Automatic
+  interval: 24h
+  subscriptions:
+    - git:
+        repoURL: https://gitea.alexlebens.dev/alexlebens/infrastructure
+        branch: main
+        discoveryLimit: 3
+        includePaths:
+          - clusters/cl02tl/helm/talos
