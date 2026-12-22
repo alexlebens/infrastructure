@@ -112,9 +112,17 @@ exit 0
   assert_output "4"
 }
 
-@test "render_helm_chart: preserves raw helm template output to match Kargo" {
+@test "render_helm_chart: strips trailing blank lines on templates and EOF while preserving CRD spacing" {
   cat > "${HELM_FIXTURE}" <<'EOF'
 ---
+# Source: demo/crds/widgets.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+
+---
+# Source: demo/templates/configmap-1.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -122,6 +130,7 @@ metadata:
 
 
 ---
+# Source: demo/templates/configmap-2.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -133,13 +142,20 @@ EOF
   assert_success
   run cat "${OUT_DIR}/demo/manifests.yaml"
   assert_output "---
+# Source: demo/crds/widgets.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+
+---
+# Source: demo/templates/configmap-1.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: first
-
-
 ---
+# Source: demo/templates/configmap-2.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
