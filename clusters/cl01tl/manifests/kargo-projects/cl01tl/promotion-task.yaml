@@ -1,0 +1,150 @@
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: render-helm-chart
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: render-helm-chart
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  vars:
+  - name: repoURL
+  - name: sourceBranch
+  - name: targetBranch
+  - name: chartName
+  - name: namespace
+  - name: argocdApp
+  steps:
+  - uses: git-clone
+    retry:
+      errorThreshold: 3
+      timeout: 10m
+    config:
+      repoURL: ${{ vars.repoURL }}
+      blobless: true
+      checkout:
+      - commit: ${{ commitFrom(vars.repoURL).ID }}
+        path: ./src
+        sparse:
+        - clusters/cl01tl/helm/${{ vars.chartName }}
+      - branch: ${{ vars.targetBranch }}
+        path: ./out
+        sparse:
+        - clusters/cl01tl/manifests/${{ vars.chartName }}
+  - uses: git-clear
+    config:
+      path: ./out/clusters/cl01tl/manifests/${{ vars.chartName }}
+  - uses: yaml-parse
+    as: api
+    config:
+      path: ./src/clusters/cl01tl/api-versions.yaml
+      outputs:
+      - name: kubeVersion
+        fromExpression: kubeVersion
+      - name: apiVersions
+        fromExpression: apiVersions
+  - uses: helm-template
+    config:
+      path: ./src/clusters/cl01tl/helm/${{ vars.chartName }}
+      releaseName: ${{ vars.chartName }}
+      namespace: ${{ vars.namespace }}
+      includeCRDs: true
+      buildDependencies: true
+      kubeVersion: ${{ task.outputs.api.kubeVersion }}
+      apiVersions: ${{ task.outputs.api.apiVersions }}
+      outPath: ./out/clusters/cl01tl/manifests/${{ vars.chartName }}/manifests.yaml
+  - uses: git-commit
+    as: commit
+    config:
+      path: ./out
+      message: 'chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID
+        }})'
+  - uses: git-push
+    as: push
+    retry:
+      errorThreshold: 3
+      timeout: 5m
+    config:
+      path: ./out
+      targetBranch: ${{ vars.targetBranch }}
+  - uses: argocd-update
+    config:
+      apps:
+      - name: ${{ vars.argocdApp }}
+        namespace: argocd
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: render-helm-chart-no-sync
+  namespace: cl01tl
+  labels:
+    app.kubernetes.io/name: render-helm-chart-no-sync
+    app.kubernetes.io/instance: kargo
+    app.kubernetes.io/part-of: kargo
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  vars:
+  - name: repoURL
+  - name: sourceBranch
+  - name: targetBranch
+  - name: chartName
+  - name: namespace
+  - name: argocdApp
+  steps:
+  - uses: git-clone
+    retry:
+      errorThreshold: 3
+      timeout: 10m
+    config:
+      repoURL: ${{ vars.repoURL }}
+      blobless: true
+      checkout:
+      - commit: ${{ commitFrom(vars.repoURL).ID }}
+        path: ./src
+        sparse:
+        - clusters/cl01tl/helm/${{ vars.chartName }}
+      - branch: ${{ vars.targetBranch }}
+        path: ./out
+        sparse:
+        - clusters/cl01tl/manifests/${{ vars.chartName }}
+  - uses: git-clear
+    config:
+      path: ./out/clusters/cl01tl/manifests/${{ vars.chartName }}
+  - uses: yaml-parse
+    as: api
+    config:
+      path: ./src/clusters/cl01tl/api-versions.yaml
+      outputs:
+      - name: kubeVersion
+        fromExpression: kubeVersion
+      - name: apiVersions
+        fromExpression: apiVersions
+  - uses: helm-template
+    config:
+      path: ./src/clusters/cl01tl/helm/${{ vars.chartName }}
+      releaseName: ${{ vars.chartName }}
+      namespace: ${{ vars.namespace }}
+      includeCRDs: true
+      buildDependencies: true
+      kubeVersion: ${{ task.outputs.api.kubeVersion }}
+      apiVersions: ${{ task.outputs.api.apiVersions }}
+      outPath: ./out/clusters/cl01tl/manifests/${{ vars.chartName }}/manifests.yaml
+  - uses: git-commit
+    as: commit
+    config:
+      path: ./out
+      message: 'chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID
+        }})'
+  - uses: git-push
+    as: push
+    retry:
+      errorThreshold: 3
+      timeout: 5m
+    config:
+      path: ./out
+      targetBranch: ${{ vars.targetBranch }}
