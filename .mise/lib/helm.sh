@@ -31,7 +31,12 @@ helm_init() {
   SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_SOURCE}")" &>/dev/null && pwd -P)"
 
   REPO_ROOT="${REPO_ROOT:-${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}}"
-  CLUSTER="${CLUSTER:-cl01tl}"
+  local CLUSTER_EXPLICIT=false
+  if [[ -n "${CLUSTER:-}" ]]; then
+    CLUSTER_EXPLICIT=true
+  else
+    CLUSTER="cl01tl"
+  fi
   CHARTS=()
   UNPARSED_ARGS=()
 
@@ -43,6 +48,7 @@ helm_init() {
         ;;
       --cluster)
         CLUSTER="$2"
+        CLUSTER_EXPLICIT=true
         shift 2
         ;;
       --chart)
@@ -84,9 +90,17 @@ helm_init() {
   else
     # Normalize chart names from chart paths or changed files (e.g. clusters/cl01tl/helm/foo/values.yaml -> foo)
     local NORMALIZED_CHARTS=()
-    local c normalized existing seen
+    local c normalized existing seen inferred_cluster=""
     for c in "${CHARTS[@]}"; do
       if [[ "${c}" =~ (^|/)clusters/([^/]+)/helm/([^/]+)(/|$) ]]; then
+        if [[ "${CLUSTER_EXPLICIT}" == false && -z "${inferred_cluster}" ]]; then
+          inferred_cluster="${BASH_REMATCH[2]}"
+          CLUSTER="${inferred_cluster}"
+          HELM_DIR="${REPO_ROOT}/clusters/${CLUSTER}/helm"
+          if [ ! -d "${HELM_DIR}" ]; then
+            log_fatal "Directory not found: ${HELM_DIR}"
+          fi
+        fi
         normalized="${BASH_REMATCH[3]}"
       else
         normalized="$(basename "${c}")"

@@ -9,6 +9,8 @@ source "${REPO_ROOT}/.mise/lib/helm.sh"
 
 NAMESPACE="default"
 REMAINING_ARGS=()
+HAS_CLUSTER_PATHS=false
+RAW_TARGETS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,45 +24,87 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     *)
+      if [[ "$1" =~ (^|/)clusters/([^/]+)/helm/([^/]+)(/|$) ]]; then
+        HAS_CLUSTER_PATHS=true
+      fi
+      RAW_TARGETS+=("$1")
       REMAINING_ARGS+=("$1")
       shift
       ;;
   esac
 done
 
-helm_init "${REMAINING_ARGS[@]}"
+lint_chart() {
+  local target_cluster="$1"
+  local chart="$2"
+  local c_path="${REPO_ROOT}/clusters/${target_cluster}/helm/${chart}"
 
-if [ ${#CHARTS[@]} -eq 0 ]; then
-  log_info "No charts found to lint."
-  exit 0
-fi
-
-log_step "Linting charts for cluster ${CLUSTER}"
-FAILED_CHARTS=()
-
-for C in "${CHARTS[@]}"; do
-  C_PATH="${HELM_DIR}/${C}"
-
-  if [ ! -d "${C_PATH}" ]; then
-    log_error "Chart directory '${C_PATH}' not found."
-    FAILED_CHARTS+=("${C}")
-    continue
+  if [ ! -d "${c_path}" ]; then
+    log_error "Chart directory '${c_path}' not found."
+    FAILED_CHARTS+=("${target_cluster}/${chart}")
+    return
   fi
 
-  if [ -f "${C_PATH}/Chart.lock" ] && [ ! -d "${C_PATH}/charts" ]; then
-    log_info "Building missing chart dependencies for ${C} ..."
-    if ! helm dependency build "${C_PATH}" --skip-refresh >/dev/null 2>&1; then
-      "${REPO_ROOT}/.mise/tasks/helm/repo" --main-dir "${REPO_ROOT}" --cluster "${CLUSTER}" --chart "${C}" >/dev/null 2>&1 || true
-      helm dependency build "${C_PATH}" --skip-refresh >/dev/null 2>&1 || true
+  if [ -f "${c_path}/Chart.lock" ] && [ ! -d "${c_path}/charts" ]; then
+    log_info "Building missing chart dependencies for ${target_cluster}/${chart} ..."
+    if ! helm dependency build "${c_path}" --skip-refresh >/dev/null 2>&1; then
+      "${REPO_ROOT}/.mise/tasks/helm/repo" --main-dir "${REPO_ROOT}" --cluster "${target_cluster}" --chart "${chart}" >/dev/null 2>&1 || true
+      helm dependency build "${c_path}" --skip-refresh >/dev/null 2>&1 || true
     fi
   fi
 
-  log_step "Linting chart [${C}]"
-  if ! helm lint "${C_PATH}" --namespace "${NAMESPACE}"; then
-    log_error "Lint failed for ${C}"
-    FAILED_CHARTS+=("${C}")
+  log_step "Linting chart [${target_cluster}/${chart}]"
+  if ! helm lint "${c_path}" --namespace "${NAMESPACE}"; then
+    log_error "Lint failed for ${target_cluster}/${chart}"
+    FAILED_CHARTS+=("${target_cluster}/${chart}")
   fi
-done
+}
+
+FAILED_CHARTS=()
+
+if [[ "${HAS_CLUSTER_PATHS}" == true ]]; then
+  helm_init "${REMAINING_ARGS[@]}"
+  TARGETS=()
+  for arg in "${RAW_TARGETS[@]}"; do
+    [[ "${arg}" == -* ]] && continue
+    if [[ "${arg}" =~ (^|/)clusters/([^/]+)/helm/([^/]+)(/|$) ]]; then
+      pair="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+    else
+      pair="${CLUSTER}/$(basename "${arg}")"
+    fi
+    seen=false
+    for existing in "${TARGETS[@]+"${TARGETS[@]}"}"; do
+      if [[ "${existing}" == "${pair}" ]]; then
+        seen=true
+        break
+      fi
+    done
+    if [[ "${seen}" == false ]]; then
+      TARGETS+=("${pair}")
+    fi
+  done
+
+  if [ ${#TARGETS[@]} -eq 0 ]; then
+    log_info "No charts found to lint."
+    exit 0
+  fi
+
+  for pair in "${TARGETS[@]}"; do
+    lint_chart "${pair%%/*}" "${pair#*/}"
+  done
+else
+  helm_init "${REMAINING_ARGS[@]}"
+
+  if [ ${#CHARTS[@]} -eq 0 ]; then
+    log_info "No charts found to lint."
+    exit 0
+  fi
+
+  log_step "Linting charts for cluster ${CLUSTER}"
+  for C in "${CHARTS[@]}"; do
+    lint_chart "${CLUSTER}" "${C}"
+  done
+fi
 
 log_divider
 if [ ${#FAILED_CHARTS[@]} -gt 0 ]; then
