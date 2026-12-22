@@ -1,11 +1,18 @@
+{{- $tasks := list
+  (dict "name" "render-helm-chart" "sync" true)
+  (dict "name" "render-helm-chart-no-sync" "sync" false)
+}}
+{{- range $pIndex, $project := .Values.gitops.projects }}
+{{- range $tIndex, $task := $tasks }}
+---
 apiVersion: kargo.akuity.io/v1alpha1
 kind: PromotionTask
 metadata:
-  name: render-helm-chart
-  namespace: {{ .Values.gitops.project }}
+  name: {{ $task.name }}
+  namespace: {{ $project.name }}
   labels:
-    app.kubernetes.io/name: render-helm-chart
-    {{- include "custom.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ $task.name }}
+    {{- include "custom.labels" $ | nindent 4 }}
   annotations:
     argocd.argoproj.io/sync-wave: "0"
 spec:
@@ -28,18 +35,18 @@ spec:
           - commit: {{ `${{ commitFrom(vars.repoURL).ID }}` | quote }}
             path: ./src
             sparse:
-              - {{ `clusters/cl01tl/helm/${{ vars.chartName }}` | quote }}
+              - {{ printf "clusters/%s/helm/${{ vars.chartName }}" $project.name | quote }}
           - branch: {{ `${{ vars.targetBranch }}` | quote }}
             path: ./out
             sparse:
-              - {{ `clusters/cl01tl/manifests/${{ vars.chartName }}` | quote }}
+              - {{ printf "clusters/%s/manifests/${{ vars.chartName }}" $project.name | quote }}
     - uses: git-clear
       config:
-        path: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}` | quote }}
+        path: {{ printf "./out/clusters/%s/manifests/${{ vars.chartName }}" $project.name | quote }}
     - uses: yaml-parse
       as: api
       config:
-        path: ./src/clusters/cl01tl/api-versions.yaml
+        path: {{ printf "./src/clusters/%s/api-versions.yaml" $project.name }}
         outputs:
           - name: kubeVersion
             fromExpression: kubeVersion
@@ -47,14 +54,14 @@ spec:
             fromExpression: apiVersions
     - uses: helm-template
       config:
-        path: {{ `./src/clusters/cl01tl/helm/${{ vars.chartName }}` | quote }}
+        path: {{ printf "./src/clusters/%s/helm/${{ vars.chartName }}" $project.name | quote }}
         releaseName: {{ `${{ vars.chartName }}` | quote }}
         namespace: {{ `${{ vars.namespace }}` | quote }}
         includeCRDs: true
         buildDependencies: true
         kubeVersion: {{ `${{ task.outputs.api.kubeVersion }}` | quote }}
         apiVersions: {{ `${{ task.outputs.api.apiVersions }}` | quote }}
-        outPath: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}/manifests.yaml` | quote }}
+        outPath: {{ printf "./out/clusters/%s/manifests/${{ vars.chartName }}/manifests.yaml" $project.name | quote }}
     - uses: git-commit
       as: commit
       config:
@@ -68,79 +75,12 @@ spec:
       config:
         path: ./out
         targetBranch: {{ `${{ vars.targetBranch }}` | quote }}
+    {{- if $task.sync }}
     - uses: argocd-update
       config:
         apps:
           - name: {{ `${{ vars.argocdApp }}` | quote }}
             namespace: argocd
----
-apiVersion: kargo.akuity.io/v1alpha1
-kind: PromotionTask
-metadata:
-  name: render-helm-chart-no-sync
-  namespace: {{ .Values.gitops.project }}
-  labels:
-    app.kubernetes.io/name: render-helm-chart-no-sync
-    {{- include "custom.labels" . | nindent 4 }}
-  annotations:
-    argocd.argoproj.io/sync-wave: "0"
-spec:
-  vars:
-    - name: repoURL
-    - name: sourceBranch
-    - name: targetBranch
-    - name: chartName
-    - name: namespace
-    - name: argocdApp
-  steps:
-    - uses: git-clone
-      retry:
-        errorThreshold: 3
-        timeout: 10m
-      config:
-        repoURL: {{ `${{ vars.repoURL }}` | quote }}
-        blobless: true
-        checkout:
-          - commit: {{ `${{ commitFrom(vars.repoURL).ID }}` | quote }}
-            path: ./src
-            sparse:
-              - {{ `clusters/cl01tl/helm/${{ vars.chartName }}` | quote }}
-          - branch: {{ `${{ vars.targetBranch }}` | quote }}
-            path: ./out
-            sparse:
-              - {{ `clusters/cl01tl/manifests/${{ vars.chartName }}` | quote }}
-    - uses: git-clear
-      config:
-        path: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}` | quote }}
-    - uses: yaml-parse
-      as: api
-      config:
-        path: ./src/clusters/cl01tl/api-versions.yaml
-        outputs:
-          - name: kubeVersion
-            fromExpression: kubeVersion
-          - name: apiVersions
-            fromExpression: apiVersions
-    - uses: helm-template
-      config:
-        path: {{ `./src/clusters/cl01tl/helm/${{ vars.chartName }}` | quote }}
-        releaseName: {{ `${{ vars.chartName }}` | quote }}
-        namespace: {{ `${{ vars.namespace }}` | quote }}
-        includeCRDs: true
-        buildDependencies: true
-        kubeVersion: {{ `${{ task.outputs.api.kubeVersion }}` | quote }}
-        apiVersions: {{ `${{ task.outputs.api.apiVersions }}` | quote }}
-        outPath: {{ `./out/clusters/cl01tl/manifests/${{ vars.chartName }}/manifests.yaml` | quote }}
-    - uses: git-commit
-      as: commit
-      config:
-        path: ./out
-        message: {{ `chore(manifests): render ${{ vars.chartName }} (${{ commitFrom(vars.repoURL).ID }})` | quote }}
-    - uses: git-push
-      as: push
-      retry:
-        errorThreshold: 3
-        timeout: 5m
-      config:
-        path: ./out
-        targetBranch: {{ `${{ vars.targetBranch }}` | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}
