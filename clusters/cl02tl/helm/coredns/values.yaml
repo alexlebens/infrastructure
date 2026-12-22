@@ -1,0 +1,79 @@
+coredns:
+  image:
+    repository: coredns/coredns
+    tag: 1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+  replicaCount: 3
+  resources:
+    requests:
+      cpu: 50m
+      memory: 40Mi
+  prometheus:
+    service:
+      enabled: true
+    monitor:
+      enabled: false
+  service:
+    clusterIP: 10.112.0.10
+    name: kube-dns
+  serviceAccount:
+    create: true
+    name: coredns
+  priorityClassName: system-cluster-critical
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  servers:
+    - zones:
+        - zone: .
+          scheme: dns://
+          use_tcp: true
+      port: 53
+      plugins:
+        - name: errors
+        - name: health
+          configBlock: |-
+            lameduck 5s
+        - name: ready
+        - name: kubernetes
+          parameters: cluster.local in-addr.arpa ip6.arpa
+          configBlock: |-
+            pods insecure
+            fallthrough in-addr.arpa ip6.arpa
+            ttl 30
+        - name: prometheus
+          parameters: :9153
+        - name: forward
+          parameters: . /etc/resolv.conf
+        - name: cache
+          parameters: 30
+        - name: loop
+        - name: reload
+        - name: loadbalance
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: coredns
+          app.kubernetes.io/instance: coredns
+          k8s-app: coredns
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node.cloudprovider.kubernetes.io/uninitialized
+      operator: Exists
+      effect: NoSchedule
+  podDisruptionBudget:
+    minAvailable: 2
+  deployment:
+    name: coredns
+
+common-helpers:
+  kargo:
+    enabled: false
+  grafanaDashboard:
+    enabled: false
