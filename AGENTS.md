@@ -2,7 +2,8 @@
 
 - **Git & Safety**: Read-only git (`status`, `diff`, `log`). Cluster access uses the read-only `agent-readonly@cl01tl`
   RBAC context for `kubectl` (no mutations, `secrets`, or `pods/exec`) and the read-only `reader@cl01tl` (`os:reader`)
-  context for `talosctl` diagnostics on `cl01tl` (pass `-n <node-ip>`); prompt the user to run mutating
+  context for `talosctl` diagnostics on `cl01tl` (pass `-n <node-ip>`); always include explicit `--context` on both
+  `kubectl` and `talosctl` commands (including host commands provided to the user). Prompt the user to run mutating
   `kubectl`/`talosctl`, non-`cl01tl` `talosctl`, or host commands.
 - **GitOps & State**: Declarative edits only via `clusters/<cluster>/helm/`, `clusters/<cluster>/talos/`, `talos/`, or
   `tofu/`. Never edit generated outputs directly. Talos secrets (`*.sops.yaml`) are SOPS-encrypted with a host-only
