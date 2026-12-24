@@ -1,4 +1,19 @@
 ---
+# Source: tdarr/templates/priority-class.yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: low-priority
+  namespace: tdarr
+  labels:
+    app.kubernetes.io/name: low-priority
+    app.kubernetes.io/instance: tdarr
+    app.kubernetes.io/part-of: tdarr  
+value: -1000
+globalDefault: false
+preemptionPolicy: Never
+description: "Best-effort batch/transcoding workloads; never preempts other pods."
+---
 # Source: tdarr/charts/tdarr/templates/common.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -40,6 +55,25 @@ spec:
 kind: PersistentVolumeClaim
 apiVersion: v1
 metadata:
+  name: tdarr-cache
+  labels:
+    app.kubernetes.io/instance: tdarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tdarr
+    helm.sh/chart: tdarr-5.4.0
+  namespace: tdarr
+spec:
+  accessModes:
+    - "ReadWriteMany"
+  resources:
+    requests:
+      storage: "100Gi"
+  storageClassName: "ceph-filesystem"
+---
+# Source: tdarr/charts/tdarr/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
   name: tdarr-config
   labels:
     app.kubernetes.io/instance: tdarr
@@ -73,25 +107,6 @@ spec:
     requests:
       storage: "50Gi"
   storageClassName: "ceph-block"
----
-# Source: tdarr/charts/tdarr/templates/common.yaml
-kind: PersistentVolumeClaim
-apiVersion: v1
-metadata:
-  name: tdarr-cache
-  labels:
-    app.kubernetes.io/instance: tdarr
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tdarr
-    helm.sh/chart: tdarr-5.4.0
-  namespace: tdarr
-spec:
-  accessModes:
-    - "ReadWriteMany"
-  resources:
-    requests:
-      storage: "100Gi"
-  storageClassName: "ceph-filesystem"
 ---
 # Source: tdarr/templates/persistent-volume-claim.yaml
 apiVersion: v1
@@ -181,6 +196,104 @@ spec:
     app.kubernetes.io/controller: server
     app.kubernetes.io/instance: tdarr
     app.kubernetes.io/name: tdarr
+---
+# Source: tdarr/charts/tdarr/templates/common.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tdarr-node
+  labels:
+    app.kubernetes.io/controller: node
+    app.kubernetes.io/instance: tdarr
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tdarr
+    helm.sh/chart: tdarr-5.4.0
+  namespace: tdarr
+spec:
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: node
+      app.kubernetes.io/instance: tdarr
+      app.kubernetes.io/name: tdarr
+  template:
+    metadata:
+      annotations: 
+        
+      labels: 
+        app.kubernetes.io/controller: node
+        app.kubernetes.io/instance: tdarr
+        app.kubernetes.io/name: tdarr
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: tdarr
+      automountServiceAccountToken: false
+      priorityClassName: low-priority
+      securityContext: 
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      nodeSelector: 
+        intel.feature.node.kubernetes.io/gpu: "true"
+      tolerations: 
+        - effect: PreferNoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          - name: PUID
+            value: "1001"
+          - name: PGID
+            value: "1001"
+          - name: UMASK_SET
+            value: "002"
+          - name: ffmpegVersion
+            value: "7"
+          - name: inContainer
+            value: "true"
+          - name: nodeName
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
+          - name: serverIP
+            value: tdarr-api
+          - name: serverPort
+            value: "8266"
+          - name: apiKey
+            valueFrom:
+              secretKeyRef:
+                key: apiKey
+                name: tdarr-api-key
+          image: ghcr.io/haveagitgat/tdarr_node:3.14.00@sha256:4487beb6578ebbdfdcc28e28320e5c02265af372356384df646a5a721f8f3c4b
+          name: main
+          resources:
+            limits:
+              cpu: 1000m
+              gpu.intel.com/i915: 1
+              memory: 2Gi
+            requests:
+              cpu: 10m
+              gpu.intel.com/i915: 1
+              memory: 100Mi
+          volumeMounts:
+          - mountPath: /tcache
+            name: cache
+          - mountPath: /mnt/store
+            name: media
+      volumes: 
+        - name: cache
+          persistentVolumeClaim:
+            claimName: tdarr-cache
+        - name: media
+          persistentVolumeClaim:
+            claimName: tdarr-nfs-storage
 ---
 # Source: tdarr/charts/tdarr-exporter/templates/deployment.yaml
 apiVersion: apps/v1
@@ -286,119 +399,6 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: tdarr-node
-  labels:
-    app.kubernetes.io/controller: node
-    app.kubernetes.io/instance: tdarr
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tdarr
-    helm.sh/chart: tdarr-5.4.0
-  namespace: tdarr
-spec:
-  revisionHistoryLimit: 3
-  replicas: 0
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: node
-      app.kubernetes.io/instance: tdarr
-      app.kubernetes.io/name: tdarr
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: node
-        app.kubernetes.io/instance: tdarr
-        app.kubernetes.io/name: tdarr
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: tdarr
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1001
-        fsGroupChangePolicy: OnRootMismatch
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      nodeSelector: 
-        intel.feature.node.kubernetes.io/gpu: "true"
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-              - key: node-role.kubernetes.io/control-plane
-                operator: DoesNotExist
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-          - labelSelector:
-              matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values:
-                - tdarr
-              - key: app.kubernetes.io/controller
-                operator: In
-                values:
-                - node
-            topologyKey: kubernetes.io/hostname
-      containers: 
-        - env:
-          - name: TZ
-            value: America/Chicago
-          - name: PUID
-            value: "1001"
-          - name: PGID
-            value: "1001"
-          - name: UMASK_SET
-            value: "002"
-          - name: ffmpegVersion
-            value: "7"
-          - name: inContainer
-            value: "true"
-          - name: nodeName
-            valueFrom:
-              fieldRef:
-                fieldPath: spec.nodeName
-          - name: serverIP
-            value: tdarr-api
-          - name: serverPort
-            value: "8266"
-          - name: apiKey
-            valueFrom:
-              secretKeyRef:
-                key: apiKey
-                name: tdarr-api-key
-          image: ghcr.io/haveagitgat/tdarr_node:3.14.00@sha256:4487beb6578ebbdfdcc28e28320e5c02265af372356384df646a5a721f8f3c4b
-          name: main
-          resources:
-            limits:
-              cpu: 1000m
-              gpu.intel.com/i915: 1
-            requests:
-              cpu: 10m
-              gpu.intel.com/i915: 1
-              memory: 100Mi
-          volumeMounts:
-          - mountPath: /tcache
-            name: cache
-          - mountPath: /mnt/store
-            name: media
-      volumes: 
-        - name: cache
-          persistentVolumeClaim:
-            claimName: tdarr-cache
-        - name: media
-          persistentVolumeClaim:
-            claimName: tdarr-nfs-storage
----
-# Source: tdarr/charts/tdarr/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
   name: tdarr-server
   labels:
     app.kubernetes.io/controller: server
@@ -409,7 +409,7 @@ metadata:
   namespace: tdarr
 spec:
   revisionHistoryLimit: 3
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   selector:
