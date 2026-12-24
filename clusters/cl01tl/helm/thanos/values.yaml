@@ -86,6 +86,7 @@ thanos:
             - --grpc-address=0.0.0.0:10901
             - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
             - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
+            - --endpoint=dns+thanos-receive.thanos.svc.cluster.local:10901
             - --query.replica-label=prometheus
             - --query.auto-downsampling
           resources:
@@ -220,6 +221,66 @@ thanos:
                 httpGet:
                   path: /-/ready
                   port: 9090
+    receive:
+      type: statefulset
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 1001
+          fsGroup: 1001
+          fsGroupChangePolicy: OnRootMismatch
+          seccompProfile:
+            type: RuntimeDefault
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image:
+            repository: thanosio/thanos
+            tag: v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+          env:
+            NAME:
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          args:
+            - receive
+            - --http-address=0.0.0.0:9090
+            - --grpc-address=0.0.0.0:10901
+            - --remote-write.address=0.0.0.0:19291
+            - --tsdb.path=/var/thanos/receive
+            - --tsdb.retention=2d
+            - --objstore.config-file=/etc/thanos/thanos.yaml
+            - --label=receive_replica="$(NAME)"
+            - --receive.local-endpoint=127.0.0.1:10901
+            - --receive.default-tenant-id=default-tenant
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /-/healthy
+                  port: 9090
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /-/ready
+                  port: 9090
   service:
     query-frontend:
       forceRename: thanos-query-frontend
@@ -249,6 +310,16 @@ thanos:
       ports:
         http:
           port: 9090
+    receive:
+      forceRename: thanos-receive
+      controller: receive
+      ports:
+        http:
+          port: 9090
+        grpc:
+          port: 10901
+        remote-write:
+          port: 19291
   serviceMonitor:
     query-frontend:
       serviceName: thanos-query-frontend
@@ -270,6 +341,11 @@ thanos:
       endpoints:
         - port: http
           interval: 30s
+    receive:
+      serviceName: thanos-receive
+      endpoints:
+        - port: http
+          interval: 30s
   persistence:
     objstore-config:
       type: secret
@@ -285,6 +361,11 @@ thanos:
             - path: /etc/thanos/thanos.yaml
               subPath: thanos.yaml
               readOnly: true
+        receive:
+          main:
+            - path: /etc/thanos/thanos.yaml
+              subPath: thanos.yaml
+              readOnly: true
     compact-data:
       forceRename: thanos-compact-data
       storageClass: ceph-block
@@ -294,6 +375,15 @@ thanos:
         compact:
           main:
             - path: /var/thanos/compact
+    receive-data:
+      forceRename: thanos-receive-data
+      storageClass: ceph-block
+      accessMode: ReadWriteOnce
+      size: 10Gi
+      advancedMounts:
+        receive:
+          main:
+            - path: /var/thanos/receive
     store-cache:
       type: emptyDir
       advancedMounts:
@@ -313,6 +403,9 @@ thanos:
           main:
             - path: /tmp
         compact:
+          main:
+            - path: /tmp
+        receive:
           main:
             - path: /tmp
 
