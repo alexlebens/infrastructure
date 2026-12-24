@@ -45,6 +45,109 @@ spec:
   storageClassName: "ceph-block"
 ---
 # Source: thanos/charts/thanos/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: thanos-receive-data
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
+  storageClassName: "ceph-block"
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-query-frontend
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    app.kubernetes.io/service: thanos-query-frontend
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9090
+      targetPort: 9090
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: query-frontend
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/name: thanos
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-receive
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    app.kubernetes.io/service: thanos-receive
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  type: ClusterIP
+  ports:
+    - port: 10901
+      targetPort: 10901
+      protocol: TCP
+      name: grpc
+    - port: 9090
+      targetPort: 9090
+      protocol: TCP
+      name: http
+    - port: 19291
+      targetPort: 19291
+      protocol: TCP
+      name: remote-write
+  selector:
+    app.kubernetes.io/controller: receive
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/name: thanos
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-store
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    app.kubernetes.io/service: thanos-store
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  type: ClusterIP
+  ports:
+    - port: 10901
+      targetPort: 10901
+      protocol: TCP
+      name: grpc
+    - port: 9090
+      targetPort: 9090
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: store
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/name: thanos
+---
+# Source: thanos/charts/thanos/templates/common.yaml
 apiVersion: v1
 kind: Service
 metadata:
@@ -93,58 +196,6 @@ spec:
       name: http
   selector:
     app.kubernetes.io/controller: query
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/name: thanos
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: thanos-query-frontend
-  labels:
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    app.kubernetes.io/service: thanos-query-frontend
-    helm.sh/chart: thanos-5.4.0
-  namespace: thanos
-spec:
-  type: ClusterIP
-  ports:
-    - port: 9090
-      targetPort: 9090
-      protocol: TCP
-      name: http
-  selector:
-    app.kubernetes.io/controller: query-frontend
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/name: thanos
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: thanos-store
-  labels:
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    app.kubernetes.io/service: thanos-store
-    helm.sh/chart: thanos-5.4.0
-  namespace: thanos
-spec:
-  type: ClusterIP
-  ports:
-    - port: 10901
-      targetPort: 10901
-      protocol: TCP
-      name: grpc
-    - port: 9090
-      targetPort: 9090
-      protocol: TCP
-      name: http
-  selector:
-    app.kubernetes.io/controller: store
     app.kubernetes.io/instance: thanos
     app.kubernetes.io/name: thanos
 ---
@@ -198,6 +249,7 @@ spec:
           - --grpc-address=0.0.0.0:10901
           - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
           - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
+          - --endpoint=dns+thanos-receive.thanos.svc.cluster.local:10901
           - --query.replica-label=prometheus
           - --query.auto-downsampling
           image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
@@ -416,6 +468,111 @@ spec:
         - name: objstore-config
           secret:
             secretName: thanos-objstore
+        - emptyDir: {}
+          name: tmp
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-receive
+  labels:
+    app.kubernetes.io/controller: receive
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  revisionHistoryLimit: 3
+  replicas: 
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: receive
+      app.kubernetes.io/instance: thanos
+      app.kubernetes.io/name: thanos
+  serviceName: thanos
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: receive
+        app.kubernetes.io/instance: thanos
+        app.kubernetes.io/name: thanos
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thanos
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - receive
+          - --http-address=0.0.0.0:9090
+          - --grpc-address=0.0.0.0:10901
+          - --remote-write.address=0.0.0.0:19291
+          - --tsdb.path=/var/thanos/receive
+          - --tsdb.retention=2d
+          - --objstore.config-file=/etc/thanos/thanos.yaml
+          - --label=receive_replica="$(NAME)"
+          - --receive.local-endpoint=127.0.0.1:10901
+          - --receive.default-tenant-id=default-tenant
+          env:
+          - name: NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+          resources:
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /etc/thanos/thanos.yaml
+            name: objstore-config
+            readOnly: true
+            subPath: thanos.yaml
+          - mountPath: /var/thanos/receive
+            name: receive-data
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: objstore-config
+          secret:
+            secretName: thanos-objstore
+        - name: receive-data
+          persistentVolumeClaim:
+            claimName: thanos-receive-data
         - emptyDir: {}
           name: tmp
 ---
@@ -2502,6 +2659,33 @@ spec:
   resyncPeriod: 30s
   uid: kube-prometheus-stack
 ---
+# Source: thanos/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: thanos-receive
+  namespace: thanos
+  labels:
+    app.kubernetes.io/name: thanos-receive
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/part-of: thanos
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - prometheus-write.alexlebens.dev
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /api/v1/receive
+      backendRefs:
+        - name: thanos-receive
+          port: 19291
+---
 # Source: thanos/templates/prometheus-rule.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -2617,6 +2801,31 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/service: thanos-query-frontend
+      app.kubernetes.io/name: thanos
+      app.kubernetes.io/instance: thanos
+  endpoints:
+    - interval: 30s
+      port: http
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: thanos-receive
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.4.0
+  namespace: thanos
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - thanos
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: thanos-receive
       app.kubernetes.io/name: thanos
       app.kubernetes.io/instance: thanos
   endpoints:
