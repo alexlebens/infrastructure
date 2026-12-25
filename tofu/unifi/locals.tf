@@ -21,6 +21,11 @@
 # BGP peering itself (FRR config upload on the UDM-Pro) is not supported by the provider.
 # ==============================================================================
 locals {
+  ntp_servers = [
+    "10.237.0.31",   # cl02tl chrony
+    "162.159.200.1", # time.cloudflare.com fallback
+  ]
+
   lan_networks = {
     "Tengu" = {
       vlan_id    = null
