@@ -40,3 +40,11 @@ resource "unifi_network" "lan" {
     prevent_destroy = true
   }
 }
+
+resource "unifi_setting_ntp" "this" {
+  mode         = "manual"
+  ntp_server_1 = try(local.ntp_servers[0], null)
+  ntp_server_2 = try(local.ntp_servers[1], null)
+  ntp_server_3 = try(local.ntp_servers[2], null)
+  ntp_server_4 = try(local.ntp_servers[3], null)
+}
