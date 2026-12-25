@@ -41,7 +41,7 @@ locals {
   # Discover all charts with s3-bucket enabled
   discovered_s3_configs = {
     for f in local.values_files :
-    split("/", f)[2] => yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"]
+    (split("/", f)[0] == "cl01tl" ? split("/", f)[2] : "${split("/", f)[0]}-${split("/", f)[2]}") => yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"]
     if try(yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"].enabled, false)
   }
 
