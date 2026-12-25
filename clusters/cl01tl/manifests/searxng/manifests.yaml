@@ -199,6 +199,99 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: searxng-api
+  labels:
+    app.kubernetes.io/controller: api
+    app.kubernetes.io/instance: searxng
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: searxng
+    helm.sh/chart: searxng-5.4.0
+  namespace: searxng
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: api
+      app.kubernetes.io/instance: searxng
+      app.kubernetes.io/name: searxng
+  template:
+    metadata:
+      annotations: 
+        checksum/secrets: bde85bf0e789068912500ddf7c5550674cdb1be7ed7ca049a3028a5c3e5a64e4
+      labels: 
+        app.kubernetes.io/controller: api
+        app.kubernetes.io/instance: searxng
+        app.kubernetes.io/name: searxng
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: searxng
+      automountServiceAccountToken: true
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - env:
+          - name: SEARXNG_BASE_URL
+            value: http://searxng-api.searxng:8080
+          - name: SEARXNG_QUERY_URL
+            value: http://searxng-api.searxng:8080/search?q=<query>
+          - name: SEARXNG_HOSTNAME
+            value: searxng-api.searxng
+          - name: ENABLE_RAG_WEB_SEARCH
+            value: "true"
+          - name: RAG_WEB_SEARCH_ENGINE
+            value: searxng
+          - name: RAG_WEB_SEARCH_RESULT_COUNT
+            value: "3"
+          - name: RAG_WEB_SEARCH_CONCURRENT_REQUESTS
+            value: "10"
+          image: searxng/searxng:latest@sha256:a49d5072fcdf5a5b3e907815e65103e44a155be986a8d92d617a5f6f38b39cf2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          resources:
+            requests:
+              cpu: 10m
+              memory: 130Mi
+          volumeMounts:
+          - mountPath: /etc/searxng
+            name: api-data
+          - mountPath: /etc/searxng/limiter.toml
+            name: config-api
+            readOnly: true
+            subPath: limiter.toml
+          - mountPath: /etc/searxng/settings.yml
+            name: settings-api
+            readOnly: true
+            subPath: settings.yml
+      volumes: 
+        - name: api-data
+          persistentVolumeClaim:
+            claimName: searxng-api-data
+        - configMap:
+            name: searxng-api-config
+          name: config-api
+        - name: settings-api
+          secret:
+            secretName: searxng-api-settings
+---
+# Source: searxng/charts/searxng/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: searxng-browser
   labels:
     app.kubernetes.io/controller: browser
@@ -348,99 +441,6 @@ spec:
         - name: valkey-data
           persistentVolumeClaim:
             claimName: searxng-valkey-data
----
-# Source: searxng/charts/searxng/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: searxng-api
-  labels:
-    app.kubernetes.io/controller: api
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: searxng
-    helm.sh/chart: searxng-5.4.0
-  namespace: searxng
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: api
-      app.kubernetes.io/instance: searxng
-      app.kubernetes.io/name: searxng
-  template:
-    metadata:
-      annotations: 
-        checksum/secrets: bde85bf0e789068912500ddf7c5550674cdb1be7ed7ca049a3028a5c3e5a64e4
-      labels: 
-        app.kubernetes.io/controller: api
-        app.kubernetes.io/instance: searxng
-        app.kubernetes.io/name: searxng
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: searxng
-      automountServiceAccountToken: true
-      securityContext: 
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - env:
-          - name: SEARXNG_BASE_URL
-            value: http://searxng-api.searxng:8080
-          - name: SEARXNG_QUERY_URL
-            value: http://searxng-api.searxng:8080/search?q=<query>
-          - name: SEARXNG_HOSTNAME
-            value: searxng-api.searxng
-          - name: ENABLE_RAG_WEB_SEARCH
-            value: "true"
-          - name: RAG_WEB_SEARCH_ENGINE
-            value: searxng
-          - name: RAG_WEB_SEARCH_RESULT_COUNT
-            value: "3"
-          - name: RAG_WEB_SEARCH_CONCURRENT_REQUESTS
-            value: "10"
-          image: searxng/searxng:latest@sha256:a49d5072fcdf5a5b3e907815e65103e44a155be986a8d92d617a5f6f38b39cf2
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-          resources:
-            requests:
-              cpu: 10m
-              memory: 130Mi
-          volumeMounts:
-          - mountPath: /etc/searxng
-            name: api-data
-          - mountPath: /etc/searxng/limiter.toml
-            name: config-api
-            readOnly: true
-            subPath: limiter.toml
-          - mountPath: /etc/searxng/settings.yml
-            name: settings-api
-            readOnly: true
-            subPath: settings.yml
-      volumes: 
-        - name: api-data
-          persistentVolumeClaim:
-            claimName: searxng-api-data
-        - configMap:
-            name: searxng-api-config
-          name: config-api
-        - name: settings-api
-          secret:
-            secretName: searxng-api-settings
 ---
 # Source: searxng/charts/pocket-id-client/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -842,34 +842,15 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: Probe
 metadata:
-  name: blackbox-ps08rp-searxng-http-2xx
+  name: blackbox-cl02tl-searxng-http-2xx
   namespace: searxng
   labels:
-    app.kubernetes.io/name: blackbox-ps08rp-searxng-http-2xx
+    app.kubernetes.io/name: blackbox-cl02tl-searxng-http-2xx
     app.kubernetes.io/instance: searxng
     app.kubernetes.io/part-of: searxng
 spec:
   prober:
-    url: ps08rp.alexlebens.dev:9115
-  module: http_2xx
-  targets:
-    staticConfig:
-      static:
-        - https://searxng.alexlebens.dev
----
-# Source: searxng/charts/common-helpers/templates/probe.yaml
-apiVersion: monitoring.coreos.com/v1
-kind: Probe
-metadata:
-  name: blackbox-ps09rp-searxng-http-2xx
-  namespace: searxng
-  labels:
-    app.kubernetes.io/name: blackbox-ps09rp-searxng-http-2xx
-    app.kubernetes.io/instance: searxng
-    app.kubernetes.io/part-of: searxng
-spec:
-  prober:
-    url: ps09rp.alexlebens.dev:9115
+    url: blackbox-cl02tl.alexlebens.dev:9115
   module: http_2xx
   targets:
     staticConfig:
