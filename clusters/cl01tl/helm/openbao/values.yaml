@@ -49,6 +49,10 @@ openbao:
       enabled: true
     extraEnvironmentVars:
       BAO_CACERT: /openbao/userconfig/openbao-tls/ca.crt
+    extraSecretEnvironmentVars:
+      - envName: VAULT_TOKEN
+        secretName: openbao-transit-token
+        secretKey: token
     volumes:
       - name: userconfig-openbao-tls
         secret:
@@ -104,6 +108,14 @@ openbao:
               leader_api_addr = "https://openbao-2.openbao-internal:8200"
               leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
             }
+          }
+
+          seal "transit" {
+            address         = "https://cl02tl.bao.alexlebens.dev"
+            disable_renewal = "false"
+            key_name        = "autounseal-cl01tl"
+            mount_path      = "transit/"
+            tls_ca_cert     = "/etc/ssl/certs/ca-certificates.crt"
           }
 
           service_registration "kubernetes" {}
@@ -237,115 +249,6 @@ openbao:
       - name: openbao-tls
         mountPath: /openbao/tls
         readOnly: true
-
-unseal:
-  global:
-    fullnameOverride: openbao-unseal
-  defaultPodOptions:
-    labels:
-      app.kubernetes.io/component: unseal
-    securityContext:
-      runAsNonRoot: true
-      runAsUser: 1000
-      runAsGroup: 1000
-      fsGroup: 1000
-      fsGroupChangePolicy: OnRootMismatch
-      seccompProfile:
-        type: RuntimeDefault
-    affinity:
-      podAntiAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          - labelSelector:
-              matchLabels:
-                app.kubernetes.io/component: unseal
-            topologyKey: kubernetes.io/hostname
-    tolerations:
-      - key: "node.kubernetes.io/unreachable"
-        operator: "Exists"
-        effect: "NoExecute"
-        tolerationSeconds: 30
-      - key: "node.kubernetes.io/not-ready"
-        operator: "Exists"
-        effect: "NoExecute"
-        tolerationSeconds: 30
-  controllers:
-    unseal-1:
-      type: deployment
-      strategy: Recreate
-      containers:
-        main:
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          image:
-            repository: ghcr.io/lrstanley/vault-unseal
-            tag: 1.0.3@sha256:751a079140207626548abfef68d080a43857bfcd4b3d194727099d934648d012
-          env:
-            SSL_CERT_FILE: /etc/ssl/certs/openbao-ca.crt
-          envFrom:
-            - secretRef:
-                name: openbao-unseal-config-1
-          resources:
-            requests:
-              cpu: 1m
-              memory: 10Mi
-    unseal-2:
-      type: deployment
-      strategy: Recreate
-      containers:
-        main:
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          image:
-            repository: ghcr.io/lrstanley/vault-unseal
-            tag: 1.0.3@sha256:751a079140207626548abfef68d080a43857bfcd4b3d194727099d934648d012
-          env:
-            SSL_CERT_FILE: /etc/ssl/certs/openbao-ca.crt
-          envFrom:
-            - secretRef:
-                name: openbao-unseal-config-2
-          resources:
-            requests:
-              cpu: 1m
-              memory: 10Mi
-    unseal-3:
-      type: deployment
-      strategy: Recreate
-      containers:
-        main:
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          image:
-            repository: ghcr.io/lrstanley/vault-unseal
-            tag: 1.0.3@sha256:751a079140207626548abfef68d080a43857bfcd4b3d194727099d934648d012
-          env:
-            SSL_CERT_FILE: /etc/ssl/certs/openbao-ca.crt
-          envFrom:
-            - secretRef:
-                name: openbao-unseal-config-3
-          resources:
-            requests:
-              cpu: 1m
-              memory: 10Mi
-  persistence:
-    openbao-ca:
-      type: secret
-      name: openbao-tls
-      globalMounts:
-        - path: /etc/ssl/certs/openbao-ca.crt
-          subPath: ca.crt
-          readOnly: true
 
 pocket-id-client:
   mode: oidc
