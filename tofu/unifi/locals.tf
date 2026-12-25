@@ -58,6 +58,7 @@ locals {
       subnet     = "10.236.0.1/24"
       dhcp_start = "10.236.0.100"
       dhcp_stop  = "10.236.0.200"
+      dhcp_dns   = ["10.234.0.32", "10.237.0.32"]
       pxe = {
         server   = "10.232.1.61"
         filename = "ipxe.efi"
@@ -68,6 +69,7 @@ locals {
       subnet     = "10.238.0.1/24"
       dhcp_start = "10.238.0.100"
       dhcp_stop  = "10.238.0.200"
+      dhcp_dns   = ["10.234.0.32", "10.237.0.32"]
       pxe = {
         server   = "10.232.1.61"
         filename = "ipxe-arm64.efi"
@@ -78,6 +80,7 @@ locals {
       subnet     = "10.240.0.1/24"
       dhcp_start = "10.240.0.100"
       dhcp_stop  = "10.240.0.200"
+      dhcp_dns   = ["10.234.0.32", "10.237.0.32"]
       pxe = {
         server   = "10.232.1.61"
         filename = "ipxe.efi"

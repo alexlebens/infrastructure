@@ -10,6 +10,7 @@ resource "unifi_network" "this" {
   dhcp_enabled = true
   dhcp_start   = each.value.dhcp_start
   dhcp_stop    = each.value.dhcp_stop
+  dhcp_dns     = each.value.dhcp_dns
 
   dhcpd_boot_enabled  = try(each.value.pxe != null, false)
   dhcpd_boot_server   = try(each.value.pxe.server, null)
