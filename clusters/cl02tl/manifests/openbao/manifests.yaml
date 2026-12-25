@@ -1,0 +1,1023 @@
+---
+# Source: openbao/templates/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openbao
+  labels:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+# Source: openbao/charts/openbao/templates/server-disruptionbudget.yaml
+# PodDisruptionBudget to prevent degrading the server cluster through
+# voluntary cluster changes.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+      app.kubernetes.io/instance: openbao
+      component: server
+---
+# Source: openbao/charts/openbao/templates/server-serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: openbao/charts/openbao/templates/snapshotagent-serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbao-snapshot
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: openbao/charts/openbao/templates/server-config-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-config
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+data:
+  extraconfig-from-values.hcl: |-
+    
+    ui = true
+    
+    audit "file" "stdout" {
+      options = {
+        file_path = "stdout"
+      }
+    }
+    
+    listener "tcp" {
+      tls_disable = 0
+      address = "[::]:8200"
+      cluster_address = "[::]:8201"
+      tls_cert_file = "/openbao/userconfig/openbao-tls/tls.crt"
+      tls_key_file = "/openbao/userconfig/openbao-tls/tls.key"
+      tls_client_ca_file = "/openbao/userconfig/openbao-tls/ca.crt"
+      tls_min_version = "tls13"
+      tls_auto_reload = true
+      tls_auto_reload_interval = "30s"
+      telemetry {
+        unauthenticated_metrics_access = "true"
+      }
+    }
+    
+    storage "raft" {
+      path = "/openbao/data"
+      retry_join {
+        leader_api_addr = "https://openbao-0.openbao-internal:8200"
+        leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+      }
+      retry_join {
+        leader_api_addr = "https://openbao-1.openbao-internal:8200"
+        leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+      }
+      retry_join {
+        leader_api_addr = "https://openbao-2.openbao-internal:8200"
+        leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+      }
+    }
+    
+    service_registration "kubernetes" {}
+    
+    telemetry {
+      prometheus_retention_time = "30s"
+      disable_hostname = true
+    }
+---
+# Source: openbao/charts/openbao/templates/snapshotagent-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-snapshot
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+data:
+  S3_HOST: a.s3.alexlebens.dev
+  S3_BUCKET: openbao-cl02tl-backups
+  S3CMD_EXTRA_FLAG: -v
+  S3_URI: s3://openbao-cl02tl-backups
+  S3_EXPIRE_DAYS: "30"
+  BAO_AUTH_PATH: kubernetes
+  BAO_ROLE: bao-snapshot
+  BAO_ADDR: https://openbao-active.openbao.svc:8200
+---
+# Source: openbao/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: openbao-data-0
+  labels:
+    app.kubernetes.io/name: openbao-data-0
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  capacity:
+    storage: 1Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: openbao-local
+  claimRef:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: data-openbao-0
+    namespace: openbao
+  hostPath:
+    path: /var/openbao
+    type: DirectoryOrCreate
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - talos-ibk-qnk
+---
+# Source: openbao/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: openbao-data-1
+  labels:
+    app.kubernetes.io/name: openbao-data-1
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  capacity:
+    storage: 1Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: openbao-local
+  claimRef:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: data-openbao-1
+    namespace: openbao
+  hostPath:
+    path: /var/openbao
+    type: DirectoryOrCreate
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - talos-1kd-9rz
+---
+# Source: openbao/templates/persistent-volume.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: openbao-data-2
+  labels:
+    app.kubernetes.io/name: openbao-data-2
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  capacity:
+    storage: 1Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: openbao-local
+  claimRef:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: data-openbao-2
+    namespace: openbao
+  hostPath:
+    path: /var/openbao
+    type: DirectoryOrCreate
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - talos-ij2-07b
+---
+# Source: openbao/charts/openbao/templates/server-clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openbao-openbao-server-binding
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+- kind: ServiceAccount
+  name: openbao
+  namespace: openbao
+---
+# Source: openbao/charts/openbao/templates/server-discovery-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: openbao
+  name: openbao-discovery-role
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "watch", "list", "update", "patch"]
+---
+# Source: openbao/charts/openbao/templates/server-discovery-rolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openbao-discovery-rolebinding
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openbao-discovery-role
+subjects:
+- kind: ServiceAccount
+  name: openbao
+  namespace: openbao
+---
+# Source: openbao/charts/openbao/templates/server-ha-active-service.yaml
+# Service for active OpenBao pod
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao-active
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+    openbao-active: "true"
+spec:
+  publishNotReadyAddresses: true
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+      appProtocol: HTTPS
+    - name: https-internal
+      port: 8201
+      targetPort: 8201
+  selector:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    component: server
+    openbao-active: "true"
+---
+# Source: openbao/charts/openbao/templates/server-ha-standby-service.yaml
+# Service for standby OpenBao pod
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao-standby
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  publishNotReadyAddresses: true
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+      appProtocol: HTTPS
+    - name: https-internal
+      port: 8201
+      targetPort: 8201
+  selector:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    component: server
+    openbao-active: "false"
+---
+# Source: openbao/charts/openbao/templates/server-headless-service.yaml
+# Service for OpenBao cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao-internal
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+    openbao-internal: "true"
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: "https"
+      port: 8200
+      targetPort: 8200
+      appProtocol: HTTPS
+    - name: https-internal
+      port: 8201
+      targetPort: 8201
+  selector:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    component: server
+---
+# Source: openbao/charts/openbao/templates/server-service.yaml
+# Service for OpenBao cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  # We want the servers to become available even if they're not ready
+  # since this DNS is also used for join operations.
+  publishNotReadyAddresses: true
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+      appProtocol: HTTPS
+    - name: https-internal
+      port: 8201
+      targetPort: 8201
+  selector:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    component: server
+---
+# Source: openbao/charts/openbao/templates/server-statefulset.yaml
+# StatefulSet to run the actual openbao server cluster.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  serviceName: openbao-internal
+  podManagementPolicy: OrderedReady
+  replicas: 3
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+      app.kubernetes.io/instance: openbao
+      component: server
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: openbao-0.30.9
+        app.kubernetes.io/name: openbao
+        app.kubernetes.io/instance: openbao
+        component: server
+    spec:
+      
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: openbao
+                  app.kubernetes.io/instance: "openbao"
+                  component: server
+              topologyKey: kubernetes.io/hostname
+  
+      
+      
+      
+      terminationGracePeriodSeconds: 10
+      serviceAccountName: openbao
+      
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsGroup: 1000
+        runAsUser: 100
+        fsGroup: 1000
+      hostNetwork: false
+      volumes:
+        
+        - name: config
+          configMap:
+            name: openbao-config
+  
+        - name: userconfig-openbao-tls
+          secret:
+            secretName: openbao-tls
+        - name: home
+          emptyDir: {}
+      initContainers:
+        
+        - command:
+          - sh
+          - -c
+          - chown -R 100:1000 /openbao/data
+          image: quay.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+          name: fix-permissions
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+              - CHOWN
+              - FOWNER
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: false
+            runAsUser: 0
+          volumeMounts:
+          - mountPath: /openbao/data
+            name: data
+      containers:
+        - name: openbao
+          resources:
+            requests:
+              cpu: 50m
+              memory: 100Mi
+  
+          image: "quay.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"
+          imagePullPolicy: IfNotPresent
+          command:
+          - "/bin/sh"
+          - "-ec"
+          args: 
+          - |
+            cp /openbao/config/extraconfig-from-values.hcl /tmp/storageconfig.hcl;
+            [ -n "${HOST_IP}" ] && sed -Ei "s|HOST_IP|${HOST_IP?}|g" /tmp/storageconfig.hcl;
+            [ -n "${POD_IP}" ] && sed -Ei "s|POD_IP|${POD_IP?}|g" /tmp/storageconfig.hcl;
+            [ -n "${HOSTNAME}" ] && sed -Ei "s|HOSTNAME|${HOSTNAME?}|g" /tmp/storageconfig.hcl;
+            [ -n "${API_ADDR}" ] && sed -Ei "s|API_ADDR|${API_ADDR?}|g" /tmp/storageconfig.hcl;
+            [ -n "${TRANSIT_ADDR}" ] && sed -Ei "s|TRANSIT_ADDR|${TRANSIT_ADDR?}|g" /tmp/storageconfig.hcl;
+            [ -n "${RAFT_ADDR}" ] && sed -Ei "s|RAFT_ADDR|${RAFT_ADDR?}|g" /tmp/storageconfig.hcl;
+            /usr/local/bin/docker-entrypoint.sh bao server -config=/tmp/storageconfig.hcl 
+   
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: BAO_K8S_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BAO_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BAO_ADDR
+              value: "https://127.0.0.1:8200"
+            - name: BAO_API_ADDR
+              value: "https://$(POD_IP):8200"
+            - name: SKIP_CHOWN
+              value: "true"
+            - name: SKIP_SETCAP
+              value: "true"
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BAO_CLUSTER_ADDR
+              value: "https://$(HOSTNAME).openbao-internal:8201"
+            - name: HOME
+              value: "/home/openbao"
+            
+            
+            
+            - name: "BAO_CACERT"
+              value: "/openbao/userconfig/openbao-tls/ca.crt"
+          volumeMounts:
+          
+  
+    
+            - name: data
+              mountPath: /openbao/data
+    
+  
+  
+            - name: config
+              mountPath: /openbao/config
+  
+            - mountPath: /openbao/userconfig/openbao-tls
+              name: userconfig-openbao-tls
+              readOnly: true
+            - name: home
+              mountPath: /home/openbao
+          ports:
+            - containerPort: 8200
+              name: https
+            - containerPort: 8201
+              name: https-internal
+            - containerPort: 8202
+              name: https-rep
+          readinessProbe:
+            # Check status; unsealed openbao servers return 0
+            # The exit code reflects the seal status:
+            #   0 - unsealed
+            #   1 - error
+            #   2 - sealed
+            exec:
+              command: ["/bin/sh", "-ec", "bao status -tls-skip-verify"]
+            failureThreshold: 2
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            successThreshold: 1
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: "/v1/sys/health?standbyok=true"
+              port: 8200
+              scheme: HTTPS
+            failureThreshold: 2
+            initialDelaySeconds: 60
+            periodSeconds: 5
+            successThreshold: 1
+            timeoutSeconds: 3
+          lifecycle:
+            # openbao container doesn't receive SIGTERM from Kubernetes
+            # and after the grace period ends, Kube sends SIGKILL.  This
+            # causes issues with graceful shutdowns such as deregistering itself
+            # from Consul (zombie services).
+            preStop:
+              exec:
+                command: [
+                    "/bin/sh", "-c",
+                    # Adding a sleep here to give the pod eviction a
+                    # chance to propagate, so requests will not be made
+                    # to this pod while it's terminating
+                    "sleep 5 && kill -SIGTERM $(pidof bao)",
+                  ]
+      
+  
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      
+      
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+        storageClassName: openbao-local
+---
+# Source: openbao/charts/openbao/templates/snapshotagent-cronjob.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+  name: openbao-snapshot
+  namespace: openbao
+spec:
+  concurrencyPolicy: Forbid
+  schedule: "15 4 * * *"
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: openbao
+        app.kubernetes.io/instance: openbao
+        app.kubernetes.io/component: snapshot-agent
+    spec:
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: openbao
+            app.kubernetes.io/instance: openbao
+            app.kubernetes.io/component: snapshot-agent
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: openbao-snapshot
+          
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+            runAsNonRoot: true
+            runAsGroup: 1000
+            runAsUser: 100
+            fsGroup: 1000
+          
+          
+          
+          containers:
+          - name: bao-snapshot
+            envFrom:
+            - configMapRef:
+                name: openbao-snapshot
+            env:
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: AWS_SECRET_ACCESS_KEY
+                  name: openbao-snapshot-secret
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  key: AWS_ACCESS_KEY_ID
+                  name: openbao-snapshot-secret
+            
+            
+            - name: "BAO_CACERT"
+              value: "/openbao/tls/ca.crt"
+            image: ghcr.io/openbao/openbao-snapshot-agent:0.5.0@sha256:2e46a7a265c321dde2988c7e2df8573ad76ed76ca55439caa134dfeda63fdb06
+            resources:
+              requests:
+                cpu: 10m
+                memory: 30Mi
+  
+            
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+            volumeMounts:
+              - name: snapshot-dir
+                mountPath: /bao-snapshots
+              - mountPath: /openbao/tls
+                name: openbao-tls
+                readOnly: true
+            imagePullPolicy: IfNotPresent
+          volumes:
+          - name: snapshot-dir
+            emptyDir: {}
+          - name: openbao-tls
+            secret:
+              secretName: openbao-tls
+---
+# Source: openbao/charts/openbao/templates/server-backendtlspolicy.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  targetRefs:
+  - group: ''
+    kind: Service
+    name: openbao-active
+    sectionName: https
+  validation:
+    caCertificateRefs:
+    - group: ""
+      kind: Secret
+      name: openbao-tls
+    hostname: openbao-active.openbao.svc
+---
+# Source: openbao/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openbao-ca
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao-ca
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  isCA: true
+  commonName: openbao-ca
+  secretName: openbao-ca-key-pair
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+  issuerRef:
+    name: openbao-bootstrap-issuer
+    kind: Issuer
+    group: cert-manager.io
+---
+# Source: openbao/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openbao-tls
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao-tls
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  secretName: openbao-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+  usages:
+    - server auth
+    - client auth
+  dnsNames:
+    - openbao
+    - openbao.openbao
+    - openbao.openbao.svc
+    - openbao.openbao.svc.cluster.local
+    - openbao-active
+    - openbao-active.openbao
+    - openbao-active.openbao.svc
+    - openbao-active.openbao.svc.cluster.local
+    - openbao-internal
+    - openbao-internal.openbao
+    - openbao-internal.openbao.svc
+    - openbao-internal.openbao.svc.cluster.local
+    - "*.openbao-internal"
+    - "*.openbao-internal.openbao"
+    - "*.openbao-internal.openbao.svc"
+    - "*.openbao-internal.openbao.svc.cluster.local"
+    - localhost
+  ipAddresses:
+    - "127.0.0.1"
+    - "::1"
+  issuerRef:
+    name: openbao-ca-issuer
+    kind: Issuer
+    group: cert-manager.io
+---
+# Source: openbao/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: openbao-snapshot-secret
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao-snapshot-secret
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: /s3/a/keys/openbao-cl02tl-backups
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: AWS_REGION
+      remoteRef:
+        key: /s3/a/config
+        property: AWS_REGION
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/a/keys/openbao-cl02tl-backups
+        property: AWS_SECRET_ACCESS_KEY
+    - secretKey: BUCKET
+      remoteRef:
+        key: /s3/a/keys/openbao-cl02tl-backups
+        property: BUCKET_NAME
+---
+# Source: openbao/charts/openbao/templates/server-httproute.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+spec:
+  hostnames:
+    - "cl02tl.bao.alexlebens.dev"
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  rules:
+  - backendRefs:
+    - kind: Service
+      name: openbao-active
+      port: 8200
+    matches:
+    - path:
+        type: PathPrefix
+        value: /
+---
+# Source: openbao/templates/issuer.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openbao-bootstrap-issuer
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao-bootstrap-issuer
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  selfSigned: {}
+---
+# Source: openbao/templates/issuer.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openbao-ca-issuer
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: openbao-ca-issuer
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  ca:
+    secretName: openbao-ca-key-pair
+---
+# Source: openbao/charts/common-helpers/templates/probe.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: blackbox-cl01tl-openbao-http-2xx
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: blackbox-cl01tl-openbao-http-2xx
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/part-of: openbao
+spec:
+  prober:
+    url: blackbox-cl01tl.alexlebens.dev:9115
+  module: http_2xx
+  targets:
+    staticConfig:
+      static:
+        - https://cl02tl.bao.alexlebens.dev
+---
+# Source: openbao/charts/openbao/templates/prometheus-servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: openbao
+  namespace: openbao
+  labels:
+    helm.sh/chart: openbao-0.30.9
+    app.kubernetes.io/name: openbao
+    app.kubernetes.io/instance: openbao
+    app.kubernetes.io/managed-by: Helm
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+      app.kubernetes.io/instance: openbao
+      openbao-active: "true"
+  endpoints:
+  - port: https
+    interval: 30s
+    scrapeTimeout: 10s
+    scheme: https
+    path: /v1/sys/metrics
+    params:
+      format:
+      - prometheus
+    tlsConfig:
+      insecureSkipVerify: true
+  namespaceSelector:
+    matchNames:
+      - openbao
+---
+# Source: openbao/charts/openbao/templates/tests/server-test.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openbao-server-test
+  namespace: openbao
+  annotations:
+    "helm.sh/hook": test
+spec:
+  
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+    runAsNonRoot: true
+    runAsGroup: 1000
+    runAsUser: 100
+    fsGroup: 1000
+  containers:
+    - name: openbao-server-test
+      image: quay.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+      securityContext:
+        allowPrivilegeEscalation: false
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: VAULT_ADDR
+          value: https://openbao.openbao.svc:8200
+        
+        - name: "BAO_CACERT"
+          value: "/openbao/userconfig/openbao-tls/ca.crt"
+      command:
+        - /bin/sh
+        - -c
+        - |
+          echo "Checking for sealed info in 'bao status' output"
+          ATTEMPTS=10
+          n=0
+          until [ "$n" -ge $ATTEMPTS ]
+          do
+            echo "Attempt" $n...
+            bao status -format yaml | grep -E '^sealed: (true|false)' && break
+            n=$((n+1))
+            sleep 5
+          done
+          if [ $n -ge $ATTEMPTS ]; then
+            echo "timed out looking for sealed info in 'bao status' output"
+            exit 1
+          fi
+
+          exit 0
+      volumeMounts:
+        - mountPath: /openbao/userconfig/openbao-tls
+          name: userconfig-openbao-tls
+          readOnly: true
+  volumes:
+    - name: userconfig-openbao-tls
+      secret:
+        secretName: openbao-tls
+  restartPolicy: Never
