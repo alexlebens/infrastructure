@@ -1,0 +1,251 @@
+blocky:
+  controllers:
+    main:
+      type: deployment
+      replicas: 2
+      strategy: RollingUpdate
+      annotations:
+        reloader.stakater.com/auto: "true"
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: DoNotSchedule
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/controller: main
+                app.kubernetes.io/instance: blocky
+                app.kubernetes.io/name: blocky
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image:
+            repository: ghcr.io/0xerr0r/blocky
+            tag: v0.39.0@sha256:2cf3aef8dded3d5d834685641ed87858abdca5057d54e138a397a67897bfbdd2
+          env:
+            - name: TZ
+              value: America/Chicago
+          resources:
+            requests:
+              cpu: 10m
+              memory: 150Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 53
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 53
+  service:
+    dns-external:
+      type: LoadBalancer
+      forceRename: blocky-dns-external
+      annotations:
+        lbipam.cilium.io/ips: "10.237.0.32"
+        external-dns.kubernetes.io/hostname: blocky-cl02tl.alexlebens.dev
+      ports:
+        tcp:
+          port: 53
+          protocol: TCP
+        udp:
+          port: 53
+          protocol: UDP
+        dot:
+          port: 853
+          protocol: TCP
+        doh:
+          port: 443
+          protocol: TCP
+    metrics:
+      forceRename: blocky-metrics
+      controller: main
+      ports:
+        metrics:
+          port: 4000
+  serviceMonitor:
+    main:
+      serviceName: blocky-metrics
+      endpoints:
+        - port: metrics
+  persistence:
+    config:
+      enabled: true
+      type: configMap
+      name: blocky
+      advancedMounts:
+        main:
+          main:
+            - path: /app/config.yml
+              subPath: config.yml
+              readOnly: true
+    certs:
+      type: secret
+      name: blocky-tls
+      advancedMounts:
+        main:
+          main:
+            - path: /certs
+              readOnly: true
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+
+powerdns:
+  fullnameOverride: powerdns
+  controllers:
+    powerdns:
+      type: deployment
+      replicas: 1
+      strategy: RollingUpdate
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 953
+          runAsGroup: 953
+          fsGroup: 953
+          fsGroupChangePolicy: OnRootMismatch
+          seccompProfile:
+            type: RuntimeDefault
+      initContainers:
+        init-db:
+          image:
+            repository: powerdns/pdns-auth-51
+            tag: 5.1.8@sha256:4818a2084b014ac8c2e137a2c16a05ee7e42dc7af062f833ee9d253009bea758
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              if [ ! -f /data/pdns.sqlite3 ]; then
+                cp /var/lib/powerdns/pdns.sqlite3 /data/pdns.sqlite3
+                sqlite3 /data/pdns.sqlite3 \
+                  "INSERT INTO domains (name, type) VALUES ('alexlebens.dev', 'NATIVE');" \
+                  "INSERT INTO records (domain_id, name, type, content, ttl, auth) SELECT id, 'alexlebens.dev', 'SOA', 'ns1.alexlebens.dev hostmaster.alexlebens.dev 1 10800 3600 604800 3600', 3600, 1 FROM domains WHERE name = 'alexlebens.dev';" \
+                  "INSERT INTO records (domain_id, name, type, content, ttl, auth) SELECT id, 'alexlebens.dev', 'NS', 'ns1.alexlebens.dev', 3600, 1 FROM domains WHERE name = 'alexlebens.dev';"
+              fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image:
+            repository: powerdns/pdns-auth-51
+            tag: 5.1.8@sha256:4818a2084b014ac8c2e137a2c16a05ee7e42dc7af062f833ee9d253009bea758
+          args:
+            - --no-config
+            - --max-tcp-connections=1000
+            - --api=yes
+            - --api-key=$(PDNS_AUTH_API_KEY)
+            - --webserver=yes
+            - --webserver-address=0.0.0.0
+            - --webserver-allow-from=0.0.0.0/0,::/0
+            - --launch=gsqlite3
+            - --gsqlite3-database=/data/pdns.sqlite3
+          env:
+            - name: PDNS_AUTH_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: powerdns-api-key
+                  key: api-key
+          resources:
+            requests:
+              cpu: 15m
+              memory: 60Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                exec:
+                  command:
+                    - pdns_control
+                    - rping
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                exec:
+                  command:
+                    - pdns_control
+                    - rping
+  service:
+    main:
+      forceRename: powerdns
+      controller: powerdns
+      ports:
+        http:
+          port: 8081
+        dns-tcp:
+          port: 53
+          protocol: TCP
+        dns-udp:
+          port: 53
+          protocol: UDP
+    api-external:
+      type: LoadBalancer
+      forceRename: powerdns-api-external
+      controller: powerdns
+      annotations:
+        lbipam.cilium.io/ips: "10.237.0.33"
+      ports:
+        http:
+          port: 8081
+  serviceMonitor:
+    main:
+      serviceName: powerdns
+      endpoints:
+        - port: http
+  persistence:
+    data:
+      type: emptyDir
+      medium: Memory
+      sizeLimit: 64Mi
+      advancedMounts:
+        powerdns:
+          init-db:
+            - path: /data
+          main:
+            - path: /data
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        powerdns:
+          main:
+            - path: /tmp
+            - path: /var/run
+            - path: /etc/powerdns/pdns.d
+
+common-helpers:
+  grafanaDashboard:
+    enabled: false
