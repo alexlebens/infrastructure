@@ -1,0 +1,135 @@
+chrony:
+  controllers:
+    main:
+      replicas: 2
+      type: deployment
+      strategy: RollingUpdate
+      annotations:
+        reloader.stakater.com/auto: "true"
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 100
+          runAsGroup: 101
+          fsGroup: 101
+          fsGroupChangePolicy: OnRootMismatch
+          seccompProfile:
+            type: RuntimeDefault
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: DoNotSchedule
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/controller: main
+                app.kubernetes.io/instance: chrony
+                app.kubernetes.io/name: chrony
+      containers:
+        main:
+          image:
+            repository: dockurr/chrony
+            tag: 4.6.1@sha256:912631108d4ef9534aeeec82c15ef230f34de58b84573dd95e3237b276b29bcf
+          command:
+            - chronyd
+          args:
+            - -d
+            - -x
+            - -f
+            - /etc/chrony/chrony.conf
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_BIND_SERVICE
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 4460
+                initialDelaySeconds: 5
+                periodSeconds: 15
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 4460
+                initialDelaySeconds: 5
+                periodSeconds: 15
+            startup:
+              enabled: false
+  service:
+    ntp:
+      type: LoadBalancer
+      forceRename: chrony
+      annotations:
+        lbipam.cilium.io/ips: "10.237.0.31"
+        external-dns.kubernetes.io/hostname: ntp.alexlebens.dev,ntp-cl02tl.alexlebens.dev
+      ports:
+        ntp:
+          port: 123
+          protocol: UDP
+        nts:
+          port: 4460
+          protocol: TCP
+  persistence:
+    config:
+      enabled: true
+      type: configMap
+      name: chrony
+      advancedMounts:
+        main:
+          main:
+            - path: /etc/chrony/chrony.conf
+              subPath: chrony.conf
+              readOnly: true
+    certs:
+      type: secret
+      name: chrony-tls
+      defaultMode: 0440
+      advancedMounts:
+        main:
+          main:
+            - path: /certs
+              readOnly: true
+    nts-keys:
+      type: secret
+      name: chrony-nts-keys
+      defaultMode: 0440
+      advancedMounts:
+        main:
+          main:
+            - path: /var/lib/chrony/ntskeys
+              subPath: ntskeys
+              readOnly: true
+    run:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /run/chrony
+    data:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /var/lib/chrony
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+
+common-helpers:
+  grafanaDashboard:
+    enabled: false
