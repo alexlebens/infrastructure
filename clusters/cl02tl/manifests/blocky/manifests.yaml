@@ -1,0 +1,586 @@
+---
+# Source: blocky/charts/blocky/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: blocky
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: blocky-5.4.0
+  namespace: blocky
+---
+# Source: blocky/charts/powerdns/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: powerdns
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: powerdns-5.4.0
+  namespace: blocky
+---
+# Source: blocky/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blocky
+  namespace: blocky
+  labels:
+    app.kubernetes.io/name: blocky
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/part-of: blocky
+data:
+  config.yml: |
+    upstreams:
+      init:
+        strategy: fast
+      groups:
+        default:
+          - tcp-tls:1.1.1.1:853
+          - tcp-tls:1.0.0.1:853
+      strategy: parallel_best
+      timeout: 2s
+  
+    connectIPVersion: v4
+  
+    conditional:
+      fallbackUpstream: true
+      mapping:
+        ddns.alexlebens.dev: tcp-tls:1.1.1.1:853
+        alexlebens.dev: tcp+udp:powerdns.blocky:53
+  
+    blocking:
+      denylists:
+        sus:
+          - https://v.firebog.net/hosts/static/w3kbl.txt
+        ads:
+          - https://v.firebog.net/hosts/AdguardDNS.txt
+          - https://v.firebog.net/hosts/Admiral.txt
+          - https://v.firebog.net/hosts/Easylist.txt
+          - https://adaway.org/hosts.txt
+        priv:
+          - https://v.firebog.net/hosts/Easyprivacy.txt
+          - https://v.firebog.net/hosts/Prigent-Ads.txt
+        mal:
+          - https://v.firebog.net/hosts/Prigent-Crypto.txt
+        pro:
+          - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus.txt
+        oisd:
+          - https://big.oisd.nl/domainswild
+      allowlists:
+        sus: &my_allowlist
+          - |
+            *.alexlebens.dev
+            *.lebens-home.net
+            *.boreal-beaufort.ts.net
+            *.discord.com
+            cdn.trackjs.com
+            e.customeriomail.com
+            hulu.com
+            *.hulu.com
+            *.hulustream.com
+            *.samsungcloudsolution.net
+            ads-*-darwin.hulustream.com
+            assets.huluim.com
+            assetshuluimcom-a.akamaihd.net
+            cws-hulu.conviva.com
+            cws.conviva.com
+            device-metrics-us-2.amazon.com
+            dpm.demdex.net
+            hulu.com.akadns.net.
+            hulu.hb-api.omtrdc.net
+            tvx.adgrx.com
+            unagi-na.amazon.com
+        ads: *my_allowlist
+        priv: *my_allowlist
+        mal: *my_allowlist
+        pro: *my_allowlist
+        oisd: *my_allowlist
+      clientGroupsBlock:
+        default:
+          - sus
+          - ads
+          - priv
+          - mal
+          - pro
+          - oisd
+      blockType: zeroIp
+      blockTTL: 1m
+      loading:
+        refreshPeriod: 24h
+        downloads:
+          timeout: 60s
+          attempts: 5
+          cooldown: 10s
+        concurrency: 16
+        strategy: fast
+        maxErrorsPerSource: 5
+  
+    caching:
+      minTime: 5m
+      maxTime: 30m
+      maxItemsCount: 20000
+      prefetching: true
+      prefetchExpires: 2h
+      prefetchThreshold: 5
+      prefetchMaxItemsCount: 5000
+      cacheTimeNegative: 30m
+  
+    prometheus:
+      enable: true
+      path: /metrics
+  
+    queryLog:
+      type: none
+  
+    certFile: /certs/tls.crt
+    keyFile: /certs/tls.key
+  
+    minTlsServeVersion: 1.3
+  
+    ports:
+      dns: 53
+      tls: 853
+      https: 443
+      http: 4000
+  
+    log:
+      level: info
+      format: text
+      timestamp: true
+      privacy: false
+---
+# Source: blocky/charts/blocky/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: blocky-dns-external
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    app.kubernetes.io/service: blocky-dns-external
+    helm.sh/chart: blocky-5.4.0
+  annotations:
+    external-dns.kubernetes.io/hostname: blocky-cl02tl.alexlebens.dev
+    lbipam.cilium.io/ips: 10.237.0.32
+  namespace: blocky
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 443
+      targetPort: 443
+      protocol: TCP
+      name: doh
+    - port: 853
+      targetPort: 853
+      protocol: TCP
+      name: dot
+    - port: 53
+      targetPort: 53
+      protocol: TCP
+      name: tcp
+    - port: 53
+      targetPort: 53
+      protocol: UDP
+      name: udp
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/name: blocky
+---
+# Source: blocky/charts/blocky/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: blocky-metrics
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    app.kubernetes.io/service: blocky-metrics
+    helm.sh/chart: blocky-5.4.0
+  namespace: blocky
+spec:
+  type: ClusterIP
+  ports:
+    - port: 4000
+      targetPort: 4000
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/name: blocky
+---
+# Source: blocky/charts/powerdns/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: powerdns-api-external
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    app.kubernetes.io/service: powerdns-api-external
+    helm.sh/chart: powerdns-5.4.0
+  annotations:
+    lbipam.cilium.io/ips: 10.237.0.33
+  namespace: blocky
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 8081
+      targetPort: 8081
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: powerdns
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/name: blocky
+---
+# Source: blocky/charts/powerdns/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: powerdns
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    app.kubernetes.io/service: powerdns
+    helm.sh/chart: powerdns-5.4.0
+  namespace: blocky
+spec:
+  type: ClusterIP
+  ports:
+    - port: 53
+      targetPort: 53
+      protocol: TCP
+      name: dns-tcp
+    - port: 53
+      targetPort: 53
+      protocol: UDP
+      name: dns-udp
+    - port: 8081
+      targetPort: 8081
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/controller: powerdns
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/name: blocky
+---
+# Source: blocky/charts/blocky/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blocky
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: blocky-5.4.0
+  annotations:
+    reloader.stakater.com/auto: "true"
+  namespace: blocky
+spec:
+  revisionHistoryLimit: 3
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: blocky
+      app.kubernetes.io/name: blocky
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: blocky
+        app.kubernetes.io/name: blocky
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: blocky
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      topologySpreadConstraints: 
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/controller: main
+              app.kubernetes.io/instance: blocky
+              app.kubernetes.io/name: blocky
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+      containers: 
+        - env:
+          - name: TZ
+            value: America/Chicago
+          image: ghcr.io/0xerr0r/blocky:v0.39.0@sha256:2cf3aef8dded3d5d834685641ed87858abdca5057d54e138a397a67897bfbdd2
+          livenessProbe:
+            tcpSocket:
+              port: 53
+          name: main
+          readinessProbe:
+            tcpSocket:
+              port: 53
+          resources:
+            requests:
+              cpu: 10m
+              memory: 150Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /certs
+            name: certs
+            readOnly: true
+          - mountPath: /app/config.yml
+            name: config
+            readOnly: true
+            subPath: config.yml
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: certs
+          secret:
+            secretName: blocky-tls
+        - configMap:
+            name: blocky
+          name: config
+        - emptyDir: {}
+          name: tmp
+---
+# Source: blocky/charts/powerdns/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: powerdns
+  labels:
+    app.kubernetes.io/controller: powerdns
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: powerdns-5.4.0
+  namespace: blocky
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: powerdns
+      app.kubernetes.io/instance: blocky
+      app.kubernetes.io/name: blocky
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: powerdns
+        app.kubernetes.io/instance: blocky
+        app.kubernetes.io/name: blocky
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: powerdns
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 953
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 953
+        runAsNonRoot: true
+        runAsUser: 953
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      initContainers: 
+        - args:
+          - |
+            if [ ! -f /data/pdns.sqlite3 ]; then
+              cp /var/lib/powerdns/pdns.sqlite3 /data/pdns.sqlite3
+              sqlite3 /data/pdns.sqlite3 \
+                "INSERT INTO domains (name, type) VALUES ('alexlebens.dev', 'NATIVE');" \
+                "INSERT INTO records (domain_id, name, type, content, ttl, auth) SELECT id, 'alexlebens.dev', 'SOA', 'ns1.alexlebens.dev hostmaster.alexlebens.dev 1 10800 3600 604800 3600', 3600, 1 FROM domains WHERE name = 'alexlebens.dev';" \
+                "INSERT INTO records (domain_id, name, type, content, ttl, auth) SELECT id, 'alexlebens.dev', 'NS', 'ns1.alexlebens.dev', 3600, 1 FROM domains WHERE name = 'alexlebens.dev';"
+            fi
+          command:
+          - /bin/sh
+          - -ec
+          image: powerdns/pdns-auth-51:5.1.8@sha256:4818a2084b014ac8c2e137a2c16a05ee7e42dc7af062f833ee9d253009bea758
+          name: init-db
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /data
+            name: data
+      containers: 
+        - args:
+          - --no-config
+          - --max-tcp-connections=1000
+          - --api=yes
+          - --api-key=$(PDNS_AUTH_API_KEY)
+          - --webserver=yes
+          - --webserver-address=0.0.0.0
+          - --webserver-allow-from=0.0.0.0/0,::/0
+          - --launch=gsqlite3
+          - --gsqlite3-database=/data/pdns.sqlite3
+          env:
+          - name: PDNS_AUTH_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: api-key
+                name: powerdns-api-key
+          image: powerdns/pdns-auth-51:5.1.8@sha256:4818a2084b014ac8c2e137a2c16a05ee7e42dc7af062f833ee9d253009bea758
+          livenessProbe:
+            exec:
+              command:
+              - pdns_control
+              - rping
+          name: main
+          readinessProbe:
+            exec:
+              command:
+              - pdns_control
+              - rping
+          resources:
+            requests:
+              cpu: 15m
+              memory: 60Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /data
+            name: data
+          - mountPath: /tmp
+            name: tmp
+          - mountPath: /var/run
+            name: tmp
+          - mountPath: /etc/powerdns/pdns.d
+            name: tmp
+      volumes: 
+        - emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+          name: data
+        - emptyDir: {}
+          name: tmp
+---
+# Source: blocky/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: blocky-tls
+  namespace: blocky
+  labels:
+    app.kubernetes.io/name: blocky-tls
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/part-of: blocky
+spec:
+  secretName: blocky-tls
+  issuerRef:
+    name: letsencrypt-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - blocky-cl02tl.alexlebens.dev
+---
+# Source: blocky/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: powerdns-api-key
+  namespace: blocky
+  labels:
+    app.kubernetes.io/name: powerdns-api-key
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/part-of: blocky
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: api-key
+      remoteRef:
+        key: /cl02tl/powerdns/key
+        property: api-key
+---
+# Source: blocky/charts/blocky/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: blocky
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: blocky-5.4.0
+  namespace: blocky
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - blocky
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: blocky-metrics
+      app.kubernetes.io/name: blocky
+      app.kubernetes.io/instance: blocky
+  endpoints:
+    - port: metrics
+---
+# Source: blocky/charts/powerdns/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: powerdns
+  labels:
+    app.kubernetes.io/instance: blocky
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: blocky
+    helm.sh/chart: powerdns-5.4.0
+  namespace: blocky
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - blocky
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: powerdns
+      app.kubernetes.io/name: blocky
+      app.kubernetes.io/instance: blocky
+  endpoints:
+    - port: http
