@@ -1,0 +1,190 @@
+global:
+  cluster: cl02tl
+
+openbao:
+  global:
+    tlsDisable: false
+    serverTelemetry:
+      prometheusOperator: true
+  injector:
+    enabled: false
+  csi:
+    enabled: false
+  server:
+    updateStrategyType: RollingUpdate
+    image:
+      registry: quay.io
+      repository: openbao/openbao
+      tag: 2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    resources:
+      requests:
+        cpu: 50m
+        memory: 100Mi
+    gateway:
+      httpRoute:
+        enabled: true
+        hosts:
+          - cl02tl.bao.alexlebens.dev
+        parentRefs:
+          - group: gateway.networking.k8s.io
+            kind: Gateway
+            name: traefik-gateway
+            namespace: traefik
+      tlsPolicy:
+        enabled: true
+        validation:
+          hostname: openbao-active.openbao.svc
+          caCertificateRefs:
+            - group: ""
+              kind: Secret
+              name: openbao-tls
+    authDelegator:
+      enabled: true
+    livenessProbe:
+      enabled: true
+    extraEnvironmentVars:
+      BAO_CACERT: /openbao/userconfig/openbao-tls/ca.crt
+    extraInitContainers:
+      - name: fix-permissions
+        image: quay.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+        command:
+          - sh
+          - -c
+          - chown -R 100:1000 /openbao/data
+        securityContext:
+          runAsUser: 0
+          runAsNonRoot: false
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+            add:
+              - CHOWN
+              - FOWNER
+        resources:
+          requests:
+            cpu: 5m
+            memory: 20Mi
+        volumeMounts:
+          - name: data
+            mountPath: /openbao/data
+    volumes:
+      - name: userconfig-openbao-tls
+        secret:
+          secretName: openbao-tls
+    volumeMounts:
+      - name: userconfig-openbao-tls
+        mountPath: /openbao/userconfig/openbao-tls
+        readOnly: true
+    dataStorage:
+      size: 1Gi
+      storageClass: openbao-local
+    standalone:
+      enabled: false
+    ha:
+      enabled: true
+      replicas: 3
+      raft:
+        enabled: true
+        config: |
+          ui = true
+
+          audit "file" "stdout" {
+            options = {
+              file_path = "stdout"
+            }
+          }
+
+          listener "tcp" {
+            tls_disable = 0
+            address = "[::]:8200"
+            cluster_address = "[::]:8201"
+            tls_cert_file = "/openbao/userconfig/openbao-tls/tls.crt"
+            tls_key_file = "/openbao/userconfig/openbao-tls/tls.key"
+            tls_client_ca_file = "/openbao/userconfig/openbao-tls/ca.crt"
+            tls_min_version = "tls13"
+            tls_auto_reload = true
+            tls_auto_reload_interval = "30s"
+            telemetry {
+              unauthenticated_metrics_access = "true"
+            }
+          }
+
+          storage "raft" {
+            path = "/openbao/data"
+            retry_join {
+              leader_api_addr = "https://openbao-0.openbao-internal:8200"
+              leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+            }
+            retry_join {
+              leader_api_addr = "https://openbao-1.openbao-internal:8200"
+              leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+            }
+            retry_join {
+              leader_api_addr = "https://openbao-2.openbao-internal:8200"
+              leader_ca_cert_file = "/openbao/userconfig/openbao-tls/ca.crt"
+            }
+          }
+
+          service_registration "kubernetes" {}
+
+          telemetry {
+            prometheus_retention_time = "30s"
+            disable_hostname = true
+          }
+  serverTelemetry:
+    serviceMonitor:
+      enabled: true
+    prometheusRules:
+      enabled: false
+  snapshotAgent:
+    enabled: true
+    schedule: "15 4 * * *"
+    resources:
+      requests:
+        cpu: 10m
+        memory: 30Mi
+    image:
+      repository: ghcr.io/openbao/openbao-snapshot-agent
+      tag: 0.5.0@sha256:2e46a7a265c321dde2988c7e2df8573ad76ed76ca55439caa134dfeda63fdb06
+    s3CredentialsSecret: openbao-snapshot-secret
+    config:
+      s3Host: a.s3.alexlebens.dev
+      s3Bucket: openbao-cl02tl-backups
+      s3Uri: s3://openbao-cl02tl-backups
+      s3ExpireDays: "30"
+      s3cmdExtraFlag: "-v"
+      baoAuthPath: kubernetes
+      baoRole: bao-snapshot
+    extraEnvironmentVars:
+      BAO_CACERT: /openbao/tls/ca.crt
+    extraVolumes:
+      - name: openbao-tls
+        secret:
+          secretName: openbao-tls
+    extraVolumeMounts:
+      - name: openbao-tls
+        mountPath: /openbao/tls
+        readOnly: true
+
+s3-bucket:
+  enabled: true
+  bucketName: openbao-cl02tl-backups
+  target: a
+  externalSecret:
+    enabled: false
+  backupConfig:
+    ntfy:
+      enabled: false
+  backups:
+    c:
+      enabled: false
+    d:
+      enabled: false
+
+common-helpers:
+  probe:
+    external: https://cl02tl.bao.alexlebens.dev
+  grafanaDashboard:
+    enabled: false
