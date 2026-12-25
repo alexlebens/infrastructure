@@ -371,7 +371,7 @@ spec:
         status: {}
 
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/crds/dnsendpoints.externaldns.k8s.io.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/crds/dnsendpoints.externaldns.k8s.io.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -524,7 +524,379 @@ spec:
         status: {}
 
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/crds/dnsrecords.externaldns.k8s.io.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/crds/dnsrecords.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/5372
+  name: dnsrecords.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSRecord
+    listKind: DNSRecordList
+    plural: dnsrecords
+    singular: dnsrecord
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.endpoint.dnsName
+          name: DNS Name
+          type: string
+        - jsonPath: .spec.endpoint.recordType
+          name: Type
+          type: string
+        - jsonPath: .spec.endpoint.setIdentifier
+          name: Set ID
+          type: string
+        - jsonPath: .spec.endpoint.targets
+          name: Targets
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+          name: Status
+          type: string
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSRecordSpec defines the desired state of DNSRecord
+              properties:
+                endpoint:
+                  description: Endpoint is a high-level way of a connection between a service and an IP
+                  properties:
+                    dnsName:
+                      description: |-
+                        DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                        written as an absolute name with a trailing dot.
+                      maxLength: 254
+                      minLength: 1
+                      pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                      type: string
+                      x-kubernetes-validations:
+                        - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                          rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: Labels stores labels defined for the Endpoint
+                      type: object
+                    providerSpecific:
+                      description: ProviderSpecific stores provider specific config
+                      items:
+                        description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                        properties:
+                          name:
+                            description: |-
+                              Name of the provider-specific property. Accepted names are provider
+                              dependent; see the tutorial for the provider in use.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          value:
+                            description: Value of the provider-specific property.
+                            maxLength: 4096
+                            type: string
+                        required:
+                          - name
+                        type: object
+                      maxItems: 100
+                      type: array
+                    recordTTL:
+                      description: |-
+                        RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                        the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                      format: int64
+                      maximum: 2147483647
+                      minimum: 0
+                      type: integer
+                    recordType:
+                      description: RecordType is the DNS record type.
+                      enum:
+                        - A
+                        - AAAA
+                        - CNAME
+                        - DNAME
+                        - MX
+                        - NAPTR
+                        - NS
+                        - PTR
+                        - SRV
+                        - TLSA
+                        - TXT
+                      type: string
+                    setIdentifier:
+                      description: |-
+                        SetIdentifier distinguishes multiple records with the same name and type
+                        (e.g. Route53 records with routing policies other than 'simple').
+                      maxLength: 255
+                      type: string
+                    targets:
+                      description: |-
+                        Targets are the values the DNS record points to. Leaving it empty is only
+                        meaningful when --default-targets is configured.
+                      items:
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                  required:
+                    - dnsName
+                    - recordType
+                  type: object
+                  x-kubernetes-validations:
+                    - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                      rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: NAPTR targets must be absolute and end with a dot
+                      rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                    - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                      rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+              required:
+                - endpoint
+              type: object
+            status:
+              description: DNSRecordStatus defines the observed state of DNSRecord
+              properties:
+                conditions:
+                  description: Conditions represent the latest available observations of the DNSRecord state.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/crds/dnsendpoints.externaldns.k8s.io.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    api-approved.kubernetes.io: https://github.com/kubernetes-sigs/external-dns/pull/2007
+  name: dnsendpoints.externaldns.k8s.io
+spec:
+  group: externaldns.k8s.io
+  names:
+    kind: DNSEndpoint
+    listKind: DNSEndpointList
+    plural: dnsendpoints
+    singular: dnsendpoint
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            DNSEndpoint is a contract that a user-specified CRD must implement to be used as a source for external-dns.
+            The user-specified CRD should also have the status sub-resource.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: DNSEndpointSpec defines the desired state of DNSEndpoint
+              properties:
+                endpoints:
+                  description: Endpoints is the list of DNS records this resource declares.
+                  items:
+                    description: Endpoint is a high-level way of a connection between a service and an IP
+                    properties:
+                      dnsName:
+                        description: |-
+                          DNSName is the hostname of the DNS record. It is at most 253 characters, or 254
+                          written as an absolute name with a trailing dot.
+                        maxLength: 254
+                        minLength: 1
+                        pattern: ^(\*\.)?([a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_]([-a-zA-Z0-9_]{0,61}[a-zA-Z0-9_])?\.?$
+                        type: string
+                        x-kubernetes-validations:
+                          - message: dnsName must be at most 253 characters, or 254 including the trailing dot
+                            rule: 'self.size() <= (self.endsWith(''.'') ? 254 : 253)'
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels stores labels defined for the Endpoint
+                        type: object
+                      providerSpecific:
+                        description: ProviderSpecific stores provider specific config
+                        items:
+                          description: ProviderSpecificProperty holds the name and value of a configuration which is specific to individual DNS providers
+                          properties:
+                            name:
+                              description: |-
+                                Name of the provider-specific property. Accepted names are provider
+                                dependent; see the tutorial for the provider in use.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            value:
+                              description: Value of the provider-specific property.
+                              maxLength: 4096
+                              type: string
+                          required:
+                            - name
+                          type: object
+                        maxItems: 100
+                        type: array
+                      recordTTL:
+                        description: |-
+                          RecordTTL is the TTL of the record in seconds. 0 means "not set" and lets
+                          the provider apply its own default. The upper bound is the RFC 2181 §8 maximum.
+                        format: int64
+                        maximum: 2147483647
+                        minimum: 0
+                        type: integer
+                      recordType:
+                        description: RecordType is the DNS record type.
+                        enum:
+                          - A
+                          - AAAA
+                          - CNAME
+                          - DNAME
+                          - MX
+                          - NAPTR
+                          - NS
+                          - PTR
+                          - SRV
+                          - TLSA
+                          - TXT
+                        type: string
+                      setIdentifier:
+                        description: |-
+                          SetIdentifier distinguishes multiple records with the same name and type
+                          (e.g. Route53 records with routing policies other than 'simple').
+                        maxLength: 255
+                        type: string
+                      targets:
+                        description: |-
+                          Targets are the values the DNS record points to. Leaving it empty is only
+                          meaningful when --default-targets is configured.
+                        items:
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        maxItems: 1000
+                        type: array
+                    required:
+                      - dnsName
+                      - recordType
+                    type: object
+                    x-kubernetes-validations:
+                      - message: SRV targets must be '<priority> <weight> <port> <host>' with an absolute host, e.g. '10 5 5060 sip.example.com.'
+                        rule: self.recordType != 'SRV' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: NAPTR targets must be absolute and end with a dot
+                        rule: self.recordType != 'NAPTR' || !has(self.targets) || self.targets.all(t, t.endsWith('.'))
+                      - message: PTR dnsName must be a reverse DNS name under .in-addr.arpa or .ip6.arpa, written without a trailing dot, e.g. '1.0.0.10.in-addr.arpa'
+                        rule: self.recordType != 'PTR' || self.dnsName.lowerAscii().endsWith('.in-addr.arpa') || self.dnsName.lowerAscii().endsWith('.ip6.arpa')
+                  maxItems: 1000
+                  type: array
+              type: object
+            status:
+              description: DNSEndpointStatus defines the observed state of DNSEndpoint
+              properties:
+                observedGeneration:
+                  description: The generation observed by the external-dns controller.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}
+
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/crds/dnsrecords.externaldns.k8s.io.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -1487,15 +1859,29 @@ spec:
         status: {}
 
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/serviceaccount.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
   namespace: external-dns
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: true
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-dns-pdns-cl02tl
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
@@ -1543,14 +1929,57 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: true
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/clusterrole.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/clusterrole.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list","watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["externaldns.k8s.io"]
+    resources: ["dnsendpoints/status"]
+    verbs: ["update"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get","watch","list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get","watch","list"]
+  - apiGroups: ["traefik.containo.us", "traefik.io"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+    verbs: ["get","watch","list"]
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-dns-pdns-cl02tl
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
@@ -1715,24 +2144,44 @@ rules:
     resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
     verbs: ["get","watch","list"]
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/clusterrolebinding.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/clusterrolebinding.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: external-dns-pdns-cluster-viewer
+  name: external-dns-pdns-cl01tl-viewer
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
 subjects:
   - kind: ServiceAccount
-    name: external-dns-pdns-cluster
+    name: external-dns-pdns-cl01tl
+    namespace: external-dns
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-pdns-cl02tl-viewer
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-pdns-cl02tl
+subjects:
+  - kind: ServiceAccount
+    name: external-dns-pdns-cl02tl
     namespace: external-dns
 ---
 # Source: external-dns/charts/external-dns-pdns-ps08rp/templates/clusterrolebinding.yaml
@@ -1795,22 +2244,45 @@ subjects:
     name: external-dns-unifi
     namespace: external-dns
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/service.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/service.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
   namespace: external-dns
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
+    app.kubernetes.io/instance: external-dns
+  ports:
+    - name: http
+      port: 7979
+      targetPort: http
+      protocol: TCP
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-dns-pdns-cl02tl
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
     app.kubernetes.io/instance: external-dns
   ports:
     - name: http
@@ -1891,15 +2363,15 @@ spec:
       targetPort: http-webhook
       protocol: TCP
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/deployment.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
   namespace: external-dns
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
@@ -1907,18 +2379,18 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: external-dns-pdns-cluster
+      app.kubernetes.io/name: external-dns-pdns-cl01tl
       app.kubernetes.io/instance: external-dns
   strategy:
     type: Recreate
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: external-dns-pdns-cluster
+        app.kubernetes.io/name: external-dns-pdns-cl01tl
         app.kubernetes.io/instance: external-dns
     spec:
       automountServiceAccountToken: true
-      serviceAccountName: external-dns-pdns-cluster
+      serviceAccountName: external-dns-pdns-cl01tl
       securityContext:
         fsGroup: 65534
         runAsNonRoot: true
@@ -1958,7 +2430,104 @@ spec:
             - --txt-prefix=k8s.
             - --domain-filter=alexlebens.dev
             - --provider=pdns
-            - "--pdns-server=http://powerdns.blocky:8081"
+            - "--pdns-server=http://powerdns.blocky.svc.cluster.local:8081"
+            - "--ignore-ingress-tls-spec"
+            - "--txt-wildcard-replacement=wildcard"
+          ports:
+            - name: http
+              protocol: TCP
+              containerPort: 7979
+          livenessProbe:
+            failureThreshold: 2
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 6
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 70Mi
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-dns-pdns-cl02tl
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-cl02tl
+      app.kubernetes.io/instance: external-dns
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-dns-pdns-cl02tl
+        app.kubernetes.io/instance: external-dns
+    spec:
+      automountServiceAccountToken: true
+      serviceAccountName: external-dns-pdns-cl02tl
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: external-dns
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EXTERNAL_DNS_PDNS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: PDNS_API_KEY
+                  name: powerdns-api-key
+          args:
+            - --log-level=info
+            - --log-format=text
+            - --interval=5m
+            - --source=crd
+            - --source=gateway-httproute
+            - --source=service
+            - --source=traefik-proxy
+            - --policy=sync
+            - --registry=txt
+            - --txt-owner-id=default
+            - --txt-prefix=k8s.
+            - --domain-filter=alexlebens.dev
+            - --provider=pdns
+            - "--pdns-server=http://10.237.0.33:8081"
             - "--ignore-ingress-tls-spec"
             - "--txt-wildcard-replacement=wildcard"
           ports:
@@ -2696,26 +3265,6 @@ spec:
       recordType: A
       targets:
         - 10.238.0.13
-
-    # Temporary cl02tl Headlamp record until cl02tl external-dns is deployed
-    - dnsName: cl02tl.headlamp.alexlebens.dev
-      recordTTL: 180
-      recordType: A
-      targets:
-        - 10.237.0.30
-
-    # Temporary cl02tl Chrony NTP/NTS records until cl02tl external-dns is deployed
-    - dnsName: ntp.alexlebens.dev
-      recordTTL: 180
-      recordType: A
-      targets:
-        - 10.237.0.31
-
-    - dnsName: ntp-cl02tl.alexlebens.dev
-      recordTTL: 180
-      recordType: A
-      targets:
-        - 10.237.0.31
 ---
 # Source: external-dns/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
@@ -4954,15 +5503,15 @@ spec:
       "id": null
     }
 ---
-# Source: external-dns/charts/external-dns-pdns-cluster/templates/servicemonitor.yaml
+# Source: external-dns/charts/external-dns-pdns-cl01tl/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: external-dns-pdns-cluster
+  name: external-dns-pdns-cl01tl
   namespace: external-dns
   labels:
-    helm.sh/chart: external-dns-pdns-cluster-1.24.0
-    app.kubernetes.io/name: external-dns-pdns-cluster
+    helm.sh/chart: external-dns-pdns-cl01tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl01tl
     app.kubernetes.io/instance: external-dns
     app.kubernetes.io/version: "0.24.0"
     app.kubernetes.io/managed-by: Helm
@@ -4973,7 +5522,32 @@ spec:
       - external-dns
   selector:
     matchLabels:
-      app.kubernetes.io/name: external-dns-pdns-cluster
+      app.kubernetes.io/name: external-dns-pdns-cl01tl
+      app.kubernetes.io/instance: external-dns
+  endpoints:
+    - port: http
+      path: /metrics
+---
+# Source: external-dns/charts/external-dns-pdns-cl02tl/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: external-dns-pdns-cl02tl
+  namespace: external-dns
+  labels:
+    helm.sh/chart: external-dns-pdns-cl02tl-1.24.0
+    app.kubernetes.io/name: external-dns-pdns-cl02tl
+    app.kubernetes.io/instance: external-dns
+    app.kubernetes.io/version: "0.24.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  jobLabel: app.kubernetes.io/instance
+  namespaceSelector:
+    matchNames:
+      - external-dns
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns-pdns-cl02tl
       app.kubernetes.io/instance: external-dns
   endpoints:
     - port: http
