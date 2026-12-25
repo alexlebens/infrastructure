@@ -22,8 +22,10 @@
 # ==============================================================================
 locals {
   ntp_servers = [
-    "10.237.0.31",   # cl02tl chrony
-    "162.159.200.1", # time.cloudflare.com fallback
+    "10.237.0.31",     # cl02tl chrony
+    "162.159.200.1",   # time.cloudflare.com (primary fallback)
+    "162.159.200.123", # time.cloudflare.com (secondary fallback)
+    "216.239.35.0",    # time1.google.com (tertiary fallback)
   ]
 
   lan_networks = {
