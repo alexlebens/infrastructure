@@ -57,7 +57,7 @@ infrastructure/
 │       ├── helm/    # Helm charts and values files for Kubernetes workloads
 │       └── talos/   # Cluster-specific Talos inventory, SOPS secrets, and patches
 ├── hosts/           # Host-level services and compose configurations per node
-├── talos/           # Shared Talos fleet patches and Image Factory schematics
+├── talos/           # Shared Talos fleet patches
 ├── tofu/            # OpenTofu configurations (buckets, harbor, unifi)
 ├── mise.toml        # Tool versions and mise task definitions
 └── renovate.json    # Renovate bot configuration and schedule rules

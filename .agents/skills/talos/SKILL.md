@@ -8,7 +8,7 @@ description:
 
 # Talos Fleet Operations
 
-Edit configs, patches, and schematics in `infrastructure/` (`talos/` and `clusters/<cluster>/talos/`) and validate
+Edit configs, patches, and schematics in `infrastructure/` (`talos/`, `hosts/ps02sn/pxe/schematics/`, and `clusters/<cluster>/talos/`) and validate
 inside the dev container with `mise run check:talos` (dummy secrets + Trivy secret scan). Read-only `talosctl`
 diagnostics on `cl01tl` run directly inside the dev container via
 `mise -C infrastructure x -- talosctl -n <node-ip> ...` using the `reader@cl01tl` (`os:reader`) context (no default
@@ -41,7 +41,7 @@ Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` (it never default
 ## Version bump runbook
 
 1. Edit `talos_version` / `kubernetes_version` in `clusters/<cluster>/talos/cluster.yaml` and keep `talosctl` pinned in
-   `infrastructure/mise.toml` at the newest fleet version. Update `talos/schematics/` and schematic IDs in
+   `infrastructure/mise.toml` at the newest fleet version. Update `hosts/ps02sn/pxe/schematics/` and schematic IDs in
    `cluster.yaml` if extensions changed (https://factory.talos.dev).
 2. `mise install && mise run check:talos`.
 3. On the host: `TALOS_CLUSTER=<cluster> mise run talos:node:diff <node>` for one node of each profile.

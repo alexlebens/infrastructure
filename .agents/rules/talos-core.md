@@ -4,7 +4,7 @@
   `clusters/<cluster>/talos/cluster.yaml`, and keep `talosctl` pinned in `infrastructure/mise.toml` at the newest
   version used across the fleet. The installer image is derived at config generation time from each profile's
   `schematic` + `talos_version`; never add `installer.image` to `talos/patches/`.
-- **Schematics**: Store declarative Image Factory YAML under `talos/schematics/` and pin schematic IDs in
+- **Schematics**: Store declarative Image Factory YAML under `hosts/ps02sn/pxe/schematics/` and pin schematic IDs in
   `clusters/<cluster>/talos/cluster.yaml` profiles.
 - **Patch order**: Patches apply in the order listed per profile in `cluster.yaml` (`talos/patches/<name>.yaml` for
   shared fleet/hardware patches; `@cluster/<name>` for `clusters/<cluster>/talos/patches/<name>.yaml`). Keep `common`
