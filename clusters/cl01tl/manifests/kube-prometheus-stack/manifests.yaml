@@ -123071,15 +123071,6 @@ spec:
       for: 10m
       labels:
         severity: warning
-    - alert: etcdDatabaseHighFragmentationRatio
-      annotations:
-        description: 'etcd cluster "{{ $labels.job }}": database size in use on instance {{ $labels.instance }} is {{ $value | humanizePercentage }} of the actual allocated disk space, please run defragmentation (e.g. etcdctl defrag) to retrieve the unused fragmented disk space.'
-        runbook_url: https://runbooks.prometheus-operator.dev/runbooks/etcd/etcddatabasehighfragmentationratio
-        summary: etcd database size in use is less than 50% of the actual allocated storage.
-      expr: (last_over_time(etcd_mvcc_db_total_size_in_use_in_bytes{job=~".*etcd.*"}[5m]) / last_over_time(etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}[5m])) < 0.5 and etcd_mvcc_db_total_size_in_use_in_bytes{job=~".*etcd.*"} > 104857600
-      for: 10m
-      labels:
-        severity: warning
 ---
 # Source: kube-prometheus-stack/charts/kube-prometheus-stack/templates/prometheus/rules-1.14/general.rules.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -126599,6 +126590,41 @@ spec:
           expr: |
             windows_gpu_temperature_celsius{job="windows-exporter"} >= 85
           for: 10m
+          labels:
+            severity: warning
+---
+# Source: kube-prometheus-stack/templates/prometheus-rule.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: etcd
+  namespace: kube-prometheus-stack
+  labels:
+    app.kubernetes.io/name: etcd
+    app.kubernetes.io/instance: kube-prometheus-stack
+    app.kubernetes.io/part-of: kube-prometheus-stack
+spec:
+  groups:
+    - name: etcd.rules
+      rules:
+        - alert: etcdDatabaseHighFragmentationRatio
+          annotations:
+            summary: etcd database size exceeds 1 GiB with less than 50% in use.
+            description: >-
+              etcd cluster "{{ $labels.job }}": allocated DB size on instance
+              {{ $labels.instance }} exceeds 1 GiB with only
+              {{ $value | humanizePercentage }} in use (>512 MiB wasted).
+              Run defragmentation (talosctl etcd defrag) to reclaim space.
+            runbook_url: https://runbooks.prometheus-operator.dev/runbooks/etcd/etcddatabasehighfragmentationratio
+          expr: |
+            (
+              last_over_time(etcd_mvcc_db_total_size_in_use_in_bytes{job=~".*etcd.*"}[5m])
+              /
+              last_over_time(etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}[5m])
+            ) < 0.5
+            and
+            last_over_time(etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}[5m]) > 1073741824
+          for: 30m
           labels:
             severity: warning
 ---
