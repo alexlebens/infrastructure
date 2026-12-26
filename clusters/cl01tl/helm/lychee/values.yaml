@@ -200,18 +200,11 @@ lychee:
             repository: ghcr.io/lycheeorg/lychee
             tag: v8.0.0@sha256:22fea73030813587b22b475284da6a08d59477d134098a956edae9781d68724f
           command:
-            - /bin/sh
-            - -c
-          args:
-            - |
-              until grep -q '^base64:' /app/storage/app.key 2>/dev/null; do sleep 2; done
-              export APP_KEY="$(cat /app/storage/app.key)"
-              until php artisan migrate:status 2>/dev/null | grep -vq "Pending"; do sleep 5; done
-              exec php artisan queue:work --queue=high,default,low --tries=3 --timeout=3600 --sleep=3 --max-time=3600
+            - /scripts/worker.sh
           env: *lychee-env
           resources:
             limits:
-              cpu: 100m
+              cpu: 1000m
             requests:
               cpu: 25m
               memory: 100Mi
@@ -226,43 +219,7 @@ lychee:
             repository: ghcr.io/lycheeorg/lychee
             tag: v8.0.0@sha256:22fea73030813587b22b475284da6a08d59477d134098a956edae9781d68724f
           command:
-            - /bin/sh
-            - -c
-          args:
-            - |
-              log() { printf '%s [sync] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
-
-              log "Waiting for APP_KEY..."
-              until grep -q '^base64:' /app/storage/app.key 2>/dev/null; do sleep 2; done
-              export APP_KEY="$(cat /app/storage/app.key)"
-
-              log "Waiting for database migrations..."
-              until php artisan migrate:status 2>/dev/null | grep -vq "Pending"; do sleep 5; done
-
-              log "Sync scheduler ready (SYNC_DAY=${SYNC_DAY:-Sunday}, SYNC_TIME=${SYNC_TIME:-04:00})"
-              while true; do
-                secs=$(php -r '$day = getenv("SYNC_DAY") ?: "Sunday"; $time = getenv("SYNC_TIME") ?: "04:00"; $now = time(); if ($day === "*" || strcasecmp($day, "daily") === 0) { $today = strtotime("today $time", $now); $next = ($today > $now) ? $today : strtotime("tomorrow $time", $now); } else { $today = strtotime("today $time", $now); $next = (date("N", $now) == date("N", strtotime($day)) && $today > $now) ? $today : strtotime("next $day $time", $now); } echo max(60, $next - $now);')
-                log "Sleeping ${secs}s until next sync"
-                sleep "$secs"
-                set --
-                for root in /mnt/Artists /mnt/Museums /mnt/Pictures; do
-                  for dir in "$root"/*; do
-                    [ -d "$dir" ] || continue
-                    case "$(basename "$dir")" in @eaDir) continue ;; esac
-                    set -- "$@" "$dir"
-                  done
-                done
-                if [ "$#" -gt 0 ]; then
-                  log "Starting lychee:sync for $# directories"
-                  if LOG_CHANNEL=stderr php artisan lychee:sync "$@" --import_via_symlink=1 --skip_duplicates=1; then
-                    log "lychee:sync completed successfully"
-                  else
-                    log "lychee:sync exited with status $?"
-                  fi
-                else
-                  log "No directories found to sync"
-                fi
-              done
+            - /scripts/sync.sh
           env: *lychee-env
           resources:
             requests:
@@ -301,6 +258,18 @@ lychee:
                 type: PathPrefix
                 value: /
   persistence:
+    scripts:
+      type: configMap
+      name: lychee-scripts
+      defaultMode: 0755
+      advancedMounts:
+        main:
+          worker:
+            - path: /scripts
+              readOnly: true
+          sync:
+            - path: /scripts
+              readOnly: true
     data:
       forceRename: lychee
       storageClass: ceph-block
