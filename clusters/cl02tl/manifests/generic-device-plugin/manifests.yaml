@@ -1,0 +1,189 @@
+---
+# Source: generic-device-plugin/templates/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: generic-device-plugin
+  labels:
+    app.kubernetes.io/name: generic-device-plugin
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/part-of: generic-device-plugin
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+# Source: generic-device-plugin/charts/generic-device-plugin/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: generic-device-plugin
+  labels:
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: generic-device-plugin
+    helm.sh/chart: generic-device-plugin-5.4.0
+  namespace: generic-device-plugin
+---
+# Source: generic-device-plugin/charts/generic-device-plugin/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: generic-device-plugin
+  labels:
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: generic-device-plugin
+    app.kubernetes.io/service: generic-device-plugin
+    helm.sh/chart: generic-device-plugin-5.4.0
+  namespace: generic-device-plugin
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/name: generic-device-plugin
+---
+# Source: generic-device-plugin/charts/generic-device-plugin/templates/common.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: generic-device-plugin
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: generic-device-plugin
+    helm.sh/chart: generic-device-plugin-5.4.0
+  namespace: generic-device-plugin
+spec:
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: generic-device-plugin
+      app.kubernetes.io/name: generic-device-plugin
+  template:
+    metadata:
+      annotations: 
+        
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: generic-device-plugin
+        app.kubernetes.io/name: generic-device-plugin
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: generic-device-plugin
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      tolerations: 
+        - effect: NoSchedule
+          operator: Exists
+        - effect: NoExecute
+          operator: Exists
+      containers: 
+        - args:
+          - --domain=devic.es
+          - --listen=:8080
+          - --log-level=info
+          - --device
+          - |
+            name: eaton-ups
+            groups:
+              - usb:
+                  - vendor: "0463"
+                    product: "ffff"
+          - --device
+          - |
+            name: capture
+            groups:
+              - paths:
+                  - path: /dev/snd/controlC0
+                  - path: /dev/snd/pcmC0D0c
+              - paths:
+                  - path: /dev/snd/controlC1
+                  - path: /dev/snd/pcmC1D0c
+              - paths:
+                  - path: /dev/snd/controlC2
+                  - path: /dev/snd/pcmC2D0c
+              - paths:
+                  - path: /dev/snd/controlC3
+                  - path: /dev/snd/pcmC3D0c
+          image: ghcr.io/squat/generic-device-plugin:0.3.0@sha256:6c3365006b4319e95ee76fd3bf0fab3230262843d4b6643575533b407756c598
+          livenessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          name: main
+          readinessProbe:
+            failureThreshold: 5
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /dev
+            name: dev
+            readOnly: true
+          - mountPath: /var/lib/kubelet/device-plugins
+            name: device-plugin
+      volumes: 
+        - hostPath:
+            path: /dev
+          name: dev
+        - hostPath:
+            path: /var/lib/kubelet/device-plugins
+          name: device-plugin
+---
+# Source: generic-device-plugin/charts/generic-device-plugin/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: generic-device-plugin
+  labels:
+    app.kubernetes.io/instance: generic-device-plugin
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: generic-device-plugin
+    helm.sh/chart: generic-device-plugin-5.4.0
+  namespace: generic-device-plugin
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - generic-device-plugin
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: generic-device-plugin
+      app.kubernetes.io/name: generic-device-plugin
+      app.kubernetes.io/instance: generic-device-plugin
+  endpoints:
+    - interval: 1m
+      port: metrics
