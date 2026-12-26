@@ -431,3 +431,36 @@ spec:
           for: 10m
           labels:
             severity: warning
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: etcd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: etcd
+    {{- include "custom.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: etcd.rules
+      rules:
+        - alert: etcdDatabaseHighFragmentationRatio
+          annotations:
+            summary: etcd database size exceeds 1 GiB with less than 50% in use.
+            description: >-
+              etcd cluster "{{ `{{ $labels.job }}` }}": allocated DB size on instance
+              {{ `{{ $labels.instance }}` }} exceeds 1 GiB with only
+              {{ `{{ $value | humanizePercentage }}` }} in use (>512 MiB wasted).
+              Run defragmentation (talosctl etcd defrag) to reclaim space.
+            runbook_url: https://runbooks.prometheus-operator.dev/runbooks/etcd/etcddatabasehighfragmentationratio
+          expr: |
+            (
+              last_over_time(etcd_mvcc_db_total_size_in_use_in_bytes{job=~".*etcd.*"}[5m])
+              /
+              last_over_time(etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}[5m])
+            ) < 0.5
+            and
+            last_over_time(etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}[5m]) > 1073741824
+          for: 30m
+          labels:
+            severity: warning
