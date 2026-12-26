@@ -3,9 +3,9 @@
 Managed with [mise](https://mise.jdx.dev) from the `infrastructure/` root. Run `mise install` once, then `mise tasks` to
 list everything.
 
-Shared hardware and fleet patches live in `talos/patches/`; Image Factory schematics live in `hosts/ps02sn/pxe/schematics/`.
-Per-cluster manifests, SOPS-encrypted secrets (`secrets.sops.yaml`), and cluster overrides live under
-`clusters/<cluster>/talos/`.
+Shared hardware and fleet patches live in `talos/patches/`; Image Factory schematics live in
+`hosts/ps02sn/pxe/schematics/`. Per-cluster manifests, SOPS-encrypted secrets (`secrets.sops.yaml`), and cluster
+overrides live under `clusters/<cluster>/talos/`.
 
 Every cluster-targeted task requires `TALOS_CLUSTER=<cluster>` so commands never default to `cl01tl`.
 

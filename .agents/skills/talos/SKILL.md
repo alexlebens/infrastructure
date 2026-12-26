@@ -8,9 +8,9 @@ description:
 
 # Talos Fleet Operations
 
-Edit configs, patches, and schematics in `infrastructure/` (`talos/`, `hosts/ps02sn/pxe/schematics/`, and `clusters/<cluster>/talos/`) and validate
-inside the dev container with `mise run check:talos` (dummy secrets + Trivy secret scan). Read-only `talosctl`
-diagnostics on `cl01tl` run directly inside the dev container via
+Edit configs, patches, and schematics in `infrastructure/` (`talos/`, `hosts/ps02sn/pxe/schematics/`, and
+`clusters/<cluster>/talos/`) and validate inside the dev container with `mise run check:talos` (dummy secrets + Trivy
+secret scan). Read-only `talosctl` diagnostics on `cl01tl` run directly inside the dev container via
 `mise -C infrastructure x -- talosctl -n <node-ip> ...` using the `reader@cl01tl` (`os:reader`) context (no default
 nodes are configured, so `-n <node-ip>` is required). Run mutating `talosctl`, non-`cl01tl` clusters (`cl02tl`,
 `cl03tl`), `sops`, and `talos:*` cluster mutations on the host from `/Users/alexlebens/projects/infrastructure` where
