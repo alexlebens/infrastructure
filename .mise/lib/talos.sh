@@ -6,7 +6,7 @@ _TALOS_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -
 REPO_ROOT="${REPO_ROOT:-${MISE_PROJECT_ROOT:-$(git -C "$_TALOS_LIB_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$_TALOS_LIB_DIR/../.." &>/dev/null && pwd -P))}}"
 TALOS_SHARED_DIR="${REPO_ROOT}/talos"
 TALOS_PATCHES_DIR="${TALOS_SHARED_DIR}/patches"
-TALOS_SCHEMATICS_DIR="${TALOS_SHARED_DIR}/schematics"
+TALOS_SCHEMATICS_DIR="${REPO_ROOT}/hosts/ps02sn/pxe/schematics"
 export TALOS_SHARED_DIR TALOS_PATCHES_DIR TALOS_SCHEMATICS_DIR
 
 die() {

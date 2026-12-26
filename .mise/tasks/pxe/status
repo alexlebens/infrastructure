@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#MISE description="Show live PXE Talos versions and schematics alongside cluster configs"
+set -euo pipefail
+
+PXE_URL="${PXE_URL:-http://10.232.1.61:8080}"
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  echo "Usage: [PXE_URL=<url>] mise run pxe:status"
+  echo "Shows live PXE Talos version and schematic per architecture alongside cluster.yaml configs."
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+
+parse_ipxe_version() {
+  sed -n 's/^set talos_version //p' | head -n 1 | tr -d '\r'
+}
+
+GIT_BOOT_IPXE="${REPO_ROOT}/hosts/ps02sn/pxe/boot.ipxe"
+GIT_VER=""
+if [ -f "$GIT_BOOT_IPXE" ]; then
+  GIT_VER="$(parse_ipxe_version < "$GIT_BOOT_IPXE")"
+fi
+
+LIVE_BOOT_IPXE="$(curl -fsSL --max-time 5 "${PXE_URL}/boot.ipxe" 2>/dev/null || true)"
+LIVE_VER=""
+if [ -n "$LIVE_BOOT_IPXE" ]; then
+  LIVE_VER="$(printf '%s\n' "$LIVE_BOOT_IPXE" | parse_ipxe_version)"
+fi
+
+echo "PXE Live (${PXE_URL}, git boot.ipxe: ${GIT_VER:-?})"
+printf '%-8s %-10s %s\n' ARCH VERSION SCHEMATIC
+if [ -n "$LIVE_VER" ]; then
+  for arch in amd64 arm64; do
+    schematic="$(curl -fsSL --max-time 5 "${PXE_URL}/talos/${LIVE_VER}/${arch}/.schematic" 2>/dev/null | tr -d '\r\n' || true)"
+    printf '%-8s %-10s %s\n' "$arch" "$LIVE_VER" "${schematic:-(missing)}"
+  done
+else
+  printf '%-8s %-10s %s\n' "-" "(unreachable)" "-"
+fi
+
+echo ""
+echo "Cluster Configs"
+printf '%-10s %-18s %-10s %s\n' CLUSTER PROFILE VERSION SCHEMATIC
+for cfg in "${REPO_ROOT}"/clusters/*/talos/cluster.yaml; do
+  [ -f "$cfg" ] || continue
+  cname="$(yq -r '.cluster.name // ""' "$cfg")"
+  cver="$(yq -r '.cluster.talos_version // ""' "$cfg")"
+  while IFS=$'\t' read -r profile cschem; do
+    [ -n "$profile" ] || continue
+    printf '%-10s %-18s %-10s %s\n' "$cname" "$profile" "$cver" "${cschem:-(none)}"
+  done < <(yq -r '.profiles | to_entries[] | [.key, (.value.schematic // "")] | @tsv' "$cfg")
+done

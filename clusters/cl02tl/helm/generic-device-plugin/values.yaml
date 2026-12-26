@@ -1,0 +1,112 @@
+global:
+  cluster: cl02tl
+
+generic-device-plugin:
+  controllers:
+    main:
+      type: daemonset
+      pod:
+        automountServiceAccountToken: false
+        priorityClassName: system-node-critical
+        securityContext:
+          seccompProfile:
+            type: RuntimeDefault
+        tolerations:
+          - operator: Exists
+            effect: NoSchedule
+          - operator: Exists
+            effect: NoExecute
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image:
+            repository: ghcr.io/squat/generic-device-plugin
+            tag: 0.3.0@sha256:6c3365006b4319e95ee76fd3bf0fab3230262843d4b6643575533b407756c598
+          args:
+            - --domain=devic.es
+            - --listen=:8080
+            - --log-level=info
+            - --device
+            - |
+              name: eaton-ups
+              groups:
+                - usb:
+                    - vendor: "0463"
+                      product: "ffff"
+            - --device
+            - |
+              name: capture
+              groups:
+                - paths:
+                    - path: /dev/snd/controlC0
+                    - path: /dev/snd/pcmC0D0c
+                - paths:
+                    - path: /dev/snd/controlC1
+                    - path: /dev/snd/pcmC1D0c
+                - paths:
+                    - path: /dev/snd/controlC2
+                    - path: /dev/snd/pcmC2D0c
+                - paths:
+                    - path: /dev/snd/controlC3
+                    - path: /dev/snd/pcmC3D0c
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 10
+                periodSeconds: 30
+                timeoutSeconds: 5
+                failureThreshold: 5
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 5
+                periodSeconds: 15
+                timeoutSeconds: 5
+                failureThreshold: 5
+  persistence:
+    device-plugin:
+      type: hostPath
+      hostPath: /var/lib/kubelet/device-plugins
+      globalMounts:
+        - path: /var/lib/kubelet/device-plugins
+    dev:
+      type: hostPath
+      hostPath: /dev
+      globalMounts:
+        - path: /dev
+          readOnly: true
+  service:
+    main:
+      forceRename: generic-device-plugin
+      ports:
+        metrics:
+          port: 8080
+          targetPort: 8080
+  serviceMonitor:
+    main:
+      serviceName: generic-device-plugin
+      endpoints:
+        - port: metrics
+          interval: 1m
+
+common-helpers:
+  grafanaDashboard:
+    enabled: false
