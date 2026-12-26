@@ -21,14 +21,10 @@ mkdir -p /volume1/docker/pxe/tftpboot \
 
 ## TFTP Boot Files (`/volume1/docker/pxe/tftpboot/`)
 
-- **`cl02tl` (`arm64` Raspberry Pi 4):** Pi 4 EDK2 UEFI firmware (`start4.elf`, `fixup4.dat`, `RPI_EFI.fd`, `config.txt`
-  from `pftf/RPi4`), ARM64 iPXE (`snponly.efi` saved as `ipxe-arm64.efi`), and static `autoexec.ipxe` chaining to Caddy:
-
-```ipxe
-#!ipxe
-dhcp
-chain http://10.232.1.61:8080/boot.ipxe
-```
+- **`cl02tl` (`arm64` Raspberry Pi 4):** Native Device Tree TFTP boot (`start4.elf`, `fixup4.dat`,
+  `bcm2711-rpi-4-b.dtb`, `config.txt`, `cmdline.txt`, and `talos/{vmlinuz,initramfs.xz}`) synced automatically by
+  `pxe-sync`. Legacy `RPI_EFI.fd` (EDK2/UEFI) is automatically removed so Talos installs **GRUB** instead of `sd-boot`
+  (required for in-place `talosctl upgrade` on SBCs where `efivarfs` is read-only).
 
 - **`cl01tl` (`amd64` Intel NUC):** Place `ipxe.efi` in `/volume1/docker/pxe/tftpboot/`. `dnsmasq` proxyDHCP serves
   `ipxe.efi` to UEFI PXE clients on Tanuki (`10.232.0.0/22`) and chains iPXE to `http://10.232.1.61:8080/boot.ipxe`.
@@ -40,11 +36,11 @@ The `pxe-sync` service in `compose.yaml` automatically resolves the schematic ID
 for the `talos_version` pinned in `boot.ipxe` whenever Komodo deploys the stack (keeping the single most recent previous
 version for rollback).
 
-Ensure `/volume1/docker/pxe/www/talos` on `ps02sn` is writable by UID `100` (`curl_user` inside `curlimages/curl`),
-e.g.:
+Ensure `/volume1/docker/pxe/www/talos` and `/volume1/docker/pxe/tftpboot` on `ps02sn` are writable by UID `100`
+(`curl_user` inside `curlimages/curl`), e.g.:
 
 ```sh
-sudo chown -R 100:100 /volume1/docker/pxe/www/talos
+sudo chown -R 100:100 /volume1/docker/pxe/www/talos /volume1/docker/pxe/tftpboot
 ```
 
 ## One-Time Boot Order Setup
