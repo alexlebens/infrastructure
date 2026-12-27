@@ -1,0 +1,197 @@
+global:
+  cluster: cl02tl
+
+nut-server:
+  controllers:
+    main:
+      type: deployment
+      strategy: Recreate
+      annotations:
+        reloader.stakater.com/auto: "true"
+      pod:
+        automountServiceAccountToken: false
+        nodeSelector:
+          eaton.feature.node.kubernetes.io/ups: "true"
+        securityContext:
+          seccompProfile:
+            type: RuntimeDefault
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+                - DAC_OVERRIDE
+                - FOWNER
+                - SETGID
+                - SETUID
+          image:
+            repository: instantlinux/nut-upsd
+            tag: 2.8.5-r1@sha256:a4a68e3c56081e3187621ee2a4bf9bce2936eaf0b628c01f81881f25cee0e667
+          env:
+            - name: TZ
+              value: America/Chicago
+            - name: NAME
+              value: ups
+            - name: DESCRIPTION
+              value: Eaton 5PX 1500RT G2
+            - name: DRIVER
+              value: usbhid-ups
+            - name: PORT
+              value: auto
+            - name: VENDORID
+              value: "0463"
+            - name: API_USER
+              value: admin
+          resources:
+            requests:
+              cpu: 10m
+              memory: 30Mi
+              devic.es/eaton-ups: "1"
+            limits:
+              devic.es/eaton-ups: "1"
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 3493
+                initialDelaySeconds: 15
+                periodSeconds: 15
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 3493
+                initialDelaySeconds: 15
+                periodSeconds: 15
+        exporter:
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image:
+            repository: ghcr.io/druggeri/nut_exporter
+            tag: 3.3.0@sha256:276460d141c732772f8b1fcd785a7de272473e6d39fd85c32b163efc2999cb9a
+          env:
+            - name: NUT_EXPORTER_SERVER
+              value: "127.0.0.1"
+            - name: NUT_EXPORTER_PORT
+              value: "3493"
+          resources:
+            requests:
+              cpu: 5m
+              memory: 20Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /metrics
+                  port: 9199
+                initialDelaySeconds: 10
+                periodSeconds: 15
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /metrics
+                  port: 9199
+                initialDelaySeconds: 10
+                periodSeconds: 15
+  service:
+    main:
+      type: LoadBalancer
+      forceRename: nut-server
+      annotations:
+        lbipam.cilium.io/ips: "10.237.0.35"
+        external-dns.kubernetes.io/hostname: nut.alexlebens.dev,nut-cl02tl.alexlebens.dev
+        tailscale.com/expose: "true"
+        tailscale.com/hostname: nut-cl02tl
+      ports:
+        nut:
+          port: 3493
+          protocol: TCP
+    metrics:
+      forceRename: nut-server-metrics
+      controller: main
+      ports:
+        metrics:
+          port: 9199
+          protocol: TCP
+  serviceMonitor:
+    main:
+      serviceName: nut-server-metrics
+      endpoints:
+        - port: metrics
+          path: /ups_metrics
+          interval: 30s
+          params:
+            ups:
+              - ups
+          relabelings:
+            - targetLabel: job
+              replacement: nut-exporter
+  persistence:
+    config:
+      type: configMap
+      name: nut-server
+      advancedMounts:
+        main:
+          main:
+            - path: /etc/nut/local/nut.conf
+              subPath: nut.conf
+              readOnly: true
+            - path: /etc/nut/local/ups.conf
+              subPath: ups.conf
+              readOnly: true
+            - path: /etc/nut/local/upsd.conf
+              subPath: upsd.conf
+              readOnly: true
+    users:
+      type: secret
+      name: nut-server-users
+      defaultMode: 0440
+      advancedMounts:
+        main:
+          main:
+            - path: /etc/nut/local/upsd.users
+              subPath: upsd.users
+              readOnly: true
+    nut-etc:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /etc/nut
+    nut-run:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /var/run/nut
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+          exporter:
+            - path: /tmp
+
+common-helpers:
+  grafanaDashboard:
+    enabled: false
