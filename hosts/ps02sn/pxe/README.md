@@ -21,10 +21,13 @@ mkdir -p /volume1/docker/pxe/tftpboot \
 
 ## TFTP Boot Files (`/volume1/docker/pxe/tftpboot/`)
 
-- **`cl02tl` (`arm64` Raspberry Pi 4):** Native Device Tree TFTP boot (`start4.elf`, `fixup4.dat`,
-  `bcm2711-rpi-4-b.dtb`, `config.txt`, `cmdline.txt`, and `talos/{vmlinuz,initramfs.xz}`) synced automatically by
-  `pxe-sync`. Legacy `RPI_EFI.fd` (EDK2/UEFI) is automatically removed so Talos installs **GRUB** instead of `sd-boot`
-  (required for in-place `talosctl upgrade` on SBCs where `efivarfs` is read-only).
+- **`cl02tl` (`arm64` Raspberry Pi 4):** U-Boot (`u-boot.bin` extracted from `ghcr.io/siderolabs/sbc-raspberrypi:v0.3.1`)
+  + `pxelinux.cfg/default` booting the uncompressed ARM64 `Image` + `initramfs.xz` via `booti` in non-UEFI Device Tree
+  mode. `start4.elf`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`, `config.txt`, `pxelinux.cfg/default`, and
+  `talos/{Image,initramfs.xz}` are synced automatically by `pxe-sync` (`sync.py`). U-Boot bypasses `start4.elf`'s
+  91.7 MiB TFTP cap (16-bit block counter without wraparound), and non-UEFI boot ensures Talos installs **GRUB**
+  instead of `sd-boot` (required for in-place `talosctl upgrade` on SBCs). Legacy `RPI_EFI.fd`, `cmdline.txt`, and
+  `talos/vmlinuz` are removed automatically.
 
 - **`cl01tl` (`amd64` Intel NUC):** Place `ipxe.efi` in `/volume1/docker/pxe/tftpboot/`. `dnsmasq` proxyDHCP serves
   `ipxe.efi` to UEFI PXE clients on Tanuki (`10.232.0.0/22`) and chains iPXE to `http://10.232.1.61:8080/boot.ipxe`.
