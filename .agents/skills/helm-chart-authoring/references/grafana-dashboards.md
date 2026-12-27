@@ -102,8 +102,9 @@ do not need a local `templates/grafana-dashboard.yaml` at all.)_
 
 ### Multi-Cluster Filtering (`$cluster`)
 
-All dashboards query the unified Thanos datasource (`DS_PROMETHEUS`) where `cl01tl` Prometheus (`externalLabels.cluster`)
-and remote cluster Alloy instances (`external_labels.cluster`) attach the `cluster` label (`cl01tl`, `cl02tl`, `cl03tl`):
+All dashboards query the unified Thanos datasource (`DS_PROMETHEUS`) where `cl01tl` Prometheus
+(`externalLabels.cluster`) and remote cluster Alloy instances (`external_labels.cluster`) attach the `cluster` label
+(`cl01tl`, `cl02tl`, `cl03tl`):
 
 - **Variable Placement**: Place `cluster` as the first visible template variable (`type: "query"`, `refresh: 2`,
   `sort: 1`) immediately after datasource variables (`DS_PROMETHEUS`, `DS_LOKI`).
@@ -112,7 +113,8 @@ and remote cluster Alloy instances (`external_labels.cluster`) attach the `clust
     fleet-aggregatable dashboards (`cluster-home`, `cert-manager`, `version-checker`, `blackbox`, `external-dns`,
     `blocky`, `temperatures`, `loki`, `eaton-ups`, `external-secrets`).
   - Use **single-select** (`multi: false`, `includeAll: false`, `cluster="$cluster"`) for single-cluster deep dives
-    (`pods`, `node-full`, `node-short`, `openbao`, `etcd`, `kubernetes-control-plane`, `cilium-*`, `coredns`, `traefik`).
+    (`pods`, `node-full`, `node-short`, `openbao`, `etcd`, `kubernetes-control-plane`, `cilium-*`, `coredns`,
+    `traefik`).
 - **Variable Chaining**: Chain every downstream variable (`namespace`, `node`, `pod`, `instance`, `service`, `job`) to
   `{cluster=~"$cluster"}` (or `{cluster="$cluster"}`).
 - **Joins, Tables & Legends**: On multi-select dashboards, include `cluster` in every `by (...)` / `on(...)` join, add a
