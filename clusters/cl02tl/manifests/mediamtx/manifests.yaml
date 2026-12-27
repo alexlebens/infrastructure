@@ -1,0 +1,178 @@
+---
+# Source: mediamtx/charts/mediamtx/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mediamtx
+  labels:
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: mediamtx
+    helm.sh/chart: mediamtx-5.4.0
+  namespace: mediamtx
+---
+# Source: mediamtx/charts/mediamtx/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mediamtx
+  labels:
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: mediamtx
+    app.kubernetes.io/service: mediamtx
+    helm.sh/chart: mediamtx-5.4.0
+  annotations:
+    external-dns.kubernetes.io/hostname: mediamtx.alexlebens.dev,mediamtx-cl02tl.alexlebens.dev
+    lbipam.cilium.io/ips: 10.237.0.36
+  namespace: mediamtx
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 8554
+      targetPort: 8554
+      protocol: TCP
+      name: rtsp-tcp
+    - port: 8554
+      targetPort: 8554
+      protocol: UDP
+      name: rtsp-udp
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/name: mediamtx
+---
+# Source: mediamtx/charts/mediamtx/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mediamtx-metrics
+  labels:
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: mediamtx
+    app.kubernetes.io/service: mediamtx-metrics
+    helm.sh/chart: mediamtx-5.4.0
+  namespace: mediamtx
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9998
+      targetPort: 9998
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/name: mediamtx
+---
+# Source: mediamtx/charts/mediamtx/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mediamtx
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: mediamtx
+    helm.sh/chart: mediamtx-5.4.0
+  namespace: mediamtx
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: mediamtx
+      app.kubernetes.io/name: mediamtx
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: mediamtx
+        app.kubernetes.io/name: mediamtx
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: mediamtx
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      nodeSelector: 
+        usb.feature.node.kubernetes.io/audio: "true"
+      containers: 
+        - env:
+          - name: MTX_METRICS
+            value: "yes"
+          - name: MTX_PATHS_MIC_RUNONINIT
+            value: sh -c "[ -s /tmp/lq.rnnn ] || wget -qO /tmp/lq.rnnn https://raw.githubusercontent.com/GregorR/rnnoise-models/master/leavened-quisling-2018-08-31/lq.rnnn;
+              exec ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=640x360:r=5
+              -f alsa -i plughw:CARD=A28,DEV=0 -c:v libx264 -preset ultrafast -tune zerolatency
+              -g 5 -keyint_min 5 -pix_fmt yuv420p -af highpass=f=150:poles=2,lowpass=f=4000:poles=2,equalizer=f=117:t=q:w=4:g=-10,equalizer=f=223:t=q:w=4:g=-10,equalizer=f=705:t=q:w=4:g=-6,afftdn=nr=14:nf=-50:tn=1,volume=18dB,speechnorm=p=0.85:e=10:c=3:t=0.005:r=0.004:f=0.001:l=1,arnndn=m=/tmp/lq.rnnn:mix=0.88,equalizer=f=1600:t=q:w=1.2:g=4,alimiter=limit=0.95
+              -c:a aac -b:a 128k -f rtsp rtsp://127.0.0.1:8554/mic"
+          - name: MTX_PATHS_MIC_RUNONINITRESTART
+            value: "yes"
+          image: bluenviron/mediamtx:1.23.0-ffmpeg@sha256:5eaaa67d61e2202458684c8b7da2c4f91f9536970a69db37858b3044a8b016d0
+          livenessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            tcpSocket:
+              port: 8554
+          name: main
+          readinessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            tcpSocket:
+              port: 8554
+          resources:
+            limits:
+              devic.es/capture: "1"
+            requests:
+              cpu: 100m
+              devic.es/capture: "1"
+              memory: 100Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - emptyDir: {}
+          name: tmp
+---
+# Source: mediamtx/charts/mediamtx/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mediamtx
+  labels:
+    app.kubernetes.io/instance: mediamtx
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: mediamtx
+    helm.sh/chart: mediamtx-5.4.0
+  namespace: mediamtx
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - mediamtx
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: mediamtx-metrics
+      app.kubernetes.io/name: mediamtx
+      app.kubernetes.io/instance: mediamtx
+  endpoints:
+    - interval: 30s
+      port: metrics
