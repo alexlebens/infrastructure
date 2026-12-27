@@ -99,3 +99,28 @@ do not need a local `templates/grafana-dashboard.yaml` at all.)_
   merged/ambiguous series.
 - **Panel Types**: Never use deprecated `graph` or `singlestat` panels; use `timeseries`, `stat`, `gauge`, `bargauge`,
   `table`, `piechart`, `state-timeline`, `heatmap`, or `logs`.
+
+### Multi-Cluster Filtering (`$cluster`)
+
+All dashboards query the unified Thanos datasource (`DS_PROMETHEUS`) where `cl01tl` Prometheus
+(`externalLabels.cluster`) and remote cluster Alloy instances (`external_labels.cluster`) attach the `cluster` label
+(`cl01tl`, `cl02tl`, `cl03tl`):
+
+- **Variable Placement**: Place `cluster` as the first visible template variable (`type: "query"`, `refresh: 2`,
+  `sort: 1`) immediately after datasource variables (`DS_PROMETHEUS`, `DS_LOKI`).
+- **Multi-Select vs Single-Select**:
+  - Use **multi-select with All** (`multi: true`, `includeAll: true`, `allValue: ".*"`, `cluster=~"$cluster"`) for
+    fleet-aggregatable dashboards (`cluster-home`, `cert-manager`, `version-checker`, `blackbox`, `external-dns`,
+    `blocky`, `temperatures`, `loki`, `eaton-ups`, `external-secrets`).
+  - Use **single-select** (`multi: false`, `includeAll: false`, `cluster="$cluster"`) for single-cluster deep dives
+    (`pods`, `node-full`, `node-short`, `openbao`, `etcd`, `kubernetes-control-plane`, `cilium-*`, `coredns`,
+    `traefik`).
+- **Variable Chaining**: Chain every downstream variable (`namespace`, `node`, `pod`, `instance`, `service`, `job`) to
+  `{cluster=~"$cluster"}` (or `{cluster="$cluster"}`).
+- **Joins, Tables & Legends**: On multi-select dashboards, include `cluster` in every `by (...)` / `on(...)` join, add a
+  `Cluster` column to tables (prefer `merge` over `seriesToColumns`/`joinByField` on multi-key tables), and prefix
+  legends with `{{cluster}} / ...`.
+- **Loki Queries**: Filter Loki LogQL selectors with `cluster=~"$cluster"` (or pin to `cluster="cl01tl"` for
+  `cl01tl`-only stacks).
+- **Single-Cluster Dashboards**: Omit `$cluster` on `cl01tl`-only app and external hardware dashboards until a workload
+  is deployed to a second cluster.
