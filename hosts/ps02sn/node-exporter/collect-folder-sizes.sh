@@ -9,7 +9,6 @@ TMP_FILE="${OUT_FILE}.$$"
 TOP_LEVEL_DIRS=(
   "/volume1/Data"
   "/volume1/docker"
-  "/volume1/Garage"
   "/volume1/TimeMachine"
 )
 
