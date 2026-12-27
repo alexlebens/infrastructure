@@ -1,0 +1,102 @@
+global:
+  cluster: cl02tl
+
+mediamtx:
+  controllers:
+    main:
+      type: deployment
+      strategy: Recreate
+      pod:
+        automountServiceAccountToken: false
+        nodeSelector:
+          usb.feature.node.kubernetes.io/audio: "true"
+        securityContext:
+          seccompProfile:
+            type: RuntimeDefault
+      containers:
+        main:
+          image:
+            repository: bluenviron/mediamtx
+            tag: 1.23.0-ffmpeg@sha256:5eaaa67d61e2202458684c8b7da2c4f91f9536970a69db37858b3044a8b016d0
+          env:
+            - name: MTX_METRICS
+              value: "yes"
+            - name: MTX_PATHS_MIC_RUNONINIT
+              value: >-
+                sh -c "[ -s /tmp/lq.rnnn ] || wget -qO /tmp/lq.rnnn
+                https://raw.githubusercontent.com/GregorR/rnnoise-models/master/leavened-quisling-2018-08-31/lq.rnnn;
+                exec ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=640x360:r=5 -f alsa -i
+                plughw:CARD=A28,DEV=0 -c:v libx264 -preset ultrafast -tune zerolatency -g 5 -keyint_min 5 -pix_fmt
+                yuv420p -af
+                highpass=f=150:poles=2,lowpass=f=4000:poles=2,equalizer=f=117:t=q:w=4:g=-10,equalizer=f=223:t=q:w=4:g=-10,equalizer=f=705:t=q:w=4:g=-6,afftdn=nr=14:nf=-50:tn=1,volume=18dB,speechnorm=p=0.85:e=10:c=3:t=0.005:r=0.004:f=0.001:l=1,arnndn=m=/tmp/lq.rnnn:mix=0.88,equalizer=f=1600:t=q:w=1.2:g=4,alimiter=limit=0.95
+                -c:a aac -b:a 128k -f rtsp rtsp://127.0.0.1:8554/mic"
+            - name: MTX_PATHS_MIC_RUNONINITRESTART
+              value: "yes"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 100Mi
+              devic.es/capture: "1"
+            limits:
+              devic.es/capture: "1"
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8554
+                initialDelaySeconds: 10
+                periodSeconds: 15
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8554
+                initialDelaySeconds: 10
+                periodSeconds: 15
+  service:
+    main:
+      type: LoadBalancer
+      forceRename: mediamtx
+      annotations:
+        lbipam.cilium.io/ips: "10.237.0.36"
+        external-dns.kubernetes.io/hostname: mediamtx.alexlebens.dev,mediamtx-cl02tl.alexlebens.dev
+      ports:
+        rtsp-tcp:
+          port: 8554
+          protocol: TCP
+        rtsp-udp:
+          port: 8554
+          protocol: UDP
+    metrics:
+      forceRename: mediamtx-metrics
+      controller: main
+      ports:
+        metrics:
+          port: 9998
+          protocol: TCP
+  serviceMonitor:
+    main:
+      serviceName: mediamtx-metrics
+      endpoints:
+        - port: metrics
+          interval: 30s
+  persistence:
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+
+common-helpers:
+  grafanaDashboard:
+    enabled: false
