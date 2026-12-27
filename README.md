@@ -38,8 +38,6 @@ Primary Kubernetes cluster running containerized workloads, core platforms, and 
 Host-level and node-specific Docker Compose services and configurations:
 
 - `pd05wd`
-- `ps08rp`
-- `ps09rp`
 - `ps10rp`
 
 ## Repository Structure
