@@ -1,4 +1,21 @@
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/poddisruptionbudget.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitlab-gitlab-runner
+  namespace: "gitlab"
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+spec:
+  selector:
+    matchLabels:
+      app: gitlab-gitlab-runner
+  maxUnavailable: 1
+---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/gitaly/templates/pdb.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -35,6 +52,25 @@ spec:
   selector:
     matchLabels:
       app: gitlab-shell
+      release: gitlab
+---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: kas
       release: gitlab
 ---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/sidekiq/templates/pdb.yaml
@@ -165,6 +201,18 @@ metadata:
     helm.sh/chart: cloudflared-4.12.0
   namespace: gitlab
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/service-account.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: "gitlab-gitlab-runner"
+  namespace: "gitlab"
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+---
 # Source: gitlab/charts/valkey/charts/valkey/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -177,6 +225,173 @@ metadata:
     app.kubernetes.io/version: "9.2.2"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-gitlab-runner
+  namespace: "gitlab"
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+data:
+  entrypoint: |
+    #!/bin/bash
+    set -e
+
+    export CONFIG_PATH_FOR_INIT="/home/gitlab-runner/.gitlab-runner/"
+    mkdir -p ${CONFIG_PATH_FOR_INIT}
+    cp /configmaps/config.toml ${CONFIG_PATH_FOR_INIT}
+    # Set up environment variables for cache
+    if [[ -f /secrets/accesskey && -f /secrets/secretkey ]]; then
+      export CACHE_S3_ACCESS_KEY=$(cat /secrets/accesskey)
+      export CACHE_S3_SECRET_KEY=$(cat /secrets/secretkey)
+    fi
+
+    if [[ -f /secrets/gcs-applicaton-credentials-file ]]; then
+      export GOOGLE_APPLICATION_CREDENTIALS="/secrets/gcs-applicaton-credentials-file"
+    elif [[ -f /secrets/gcs-application-credentials-file ]]; then
+      export GOOGLE_APPLICATION_CREDENTIALS="/secrets/gcs-application-credentials-file"
+    else
+      if [[ -f /secrets/gcs-access-id && -f /secrets/gcs-private-key ]]; then
+        export CACHE_GCS_ACCESS_ID=$(cat /secrets/gcs-access-id)
+        # echo -e used to make private key multiline (in google json auth key private key is oneline with \n)
+        export CACHE_GCS_PRIVATE_KEY=$(echo -e $(cat /secrets/gcs-private-key))
+      fi
+    fi
+
+    if [[ -f /secrets/azure-account-name && -f /secrets/azure-account-key ]]; then
+      export CACHE_AZURE_ACCOUNT_NAME=$(cat /secrets/azure-account-name)
+      export CACHE_AZURE_ACCOUNT_KEY=$(cat /secrets/azure-account-key)
+    fi
+
+    if [[ -f /secrets/runner-registration-token ]]; then
+      export REGISTRATION_TOKEN=$(cat /secrets/runner-registration-token)
+    fi
+
+    if [[ -f /secrets/runner-token ]]; then
+      export CI_SERVER_TOKEN=$(cat /secrets/runner-token)
+    fi
+    if ! sh /configmaps/register-the-runner; then
+      exit 1
+    fi
+
+    # Run pre-entrypoint-script
+    if ! bash /configmaps/pre-entrypoint-script; then
+      exit 1
+    fi
+
+    # Start the runner
+    exec /entrypoint run \
+      --working-directory=/home/gitlab-runner
+  config.toml: |
+    shutdown_timeout = 0
+    concurrent = 10
+    check_interval = 3
+    log_level = "info"
+    listen_address = ":9252"
+
+  
+  config.template.toml:   |
+    [[runners]]
+      clone_url = "http://gitlab-webservice-default.gitlab:8181"
+      [runners.cache]
+        Type = "s3"
+        Path = "runner-cache"
+        Shared = true
+        [runners.cache.s3]
+          ServerAddress = "cluster-b.garage-b:3900"
+          BucketName = "gitlab-assets"
+          BucketLocation = "garage"
+          Insecure = true
+          AuthenticationType = "access-key"
+      [runners.kubernetes]
+        namespace = "gitlab"
+        image = "harbor.alexlebens.dev/ci-images/runner:latest"
+        pull_policy = ["always"]
+        poll_timeout = 300
+        cleanup_grace_period_seconds = 60
+        cpu_request = "100m"
+        memory_request = "256Mi"
+        service_cpu_request = "50m"
+        service_memory_request = "128Mi"
+        helper_cpu_request = "50m"
+        helper_memory_request = "128Mi"
+  
+
+  register-the-runner: |
+    #!/bin/sh
+    signal_handler() {
+      if [ ! -d "/proc/$register_pid" ]; then
+        wait $register_pid
+      fi
+      exit
+    }
+    trap 'signal_handler' QUIT INT
+
+    MAX_REGISTER_ATTEMPTS=30
+
+    # Reset/unset the not needed flags when an authentication token
+    RUN_UNTAGGED=""
+    ACCESS_LEVEL=""
+
+    if [ -n "$CI_SERVER_TOKEN" ] && [ "${CI_SERVER_TOKEN#glrt-}" != "$CI_SERVER_TOKEN" ]; then
+      RUN_UNTAGGED=""
+      ACCESS_LEVEL=""
+      unset REGISTER_LOCKED
+      unset RUNNER_TAG_LIST
+    fi
+
+    for i in $(seq 1 "${MAX_REGISTER_ATTEMPTS}"); do
+      echo "Registration attempt ${i} of ${MAX_REGISTER_ATTEMPTS}"
+      /entrypoint register \
+        ${RUN_UNTAGGED} \
+        ${ACCESS_LEVEL} \
+        --template-config /configmaps/config.template.toml \
+        --non-interactive &
+
+      register_pid=$!
+      wait $register_pid
+      retval=$?
+
+      if [ ${retval} = 0 ]; then
+        break
+      elif [ ${i} = ${MAX_REGISTER_ATTEMPTS} ]; then
+        exit 1
+      fi
+
+      sleep 5
+    done
+
+  check-live: |
+    #!/bin/bash
+    set -eou pipefail
+
+    # default timeout is 3 seconds, can be overriden
+    VERIFY_TIMEOUT=${1:-${VERIFY_TIMEOUT:-3}}
+
+    if ! /usr/bin/pgrep -f ".*register-the-runner"  > /dev/null && ! /usr/bin/pgrep -f "gitlab.*runner"  > /dev/null ; then
+      exit 1
+    fi
+
+    status=0
+    # empty --url= helps `gitlab-runner verify` select all configured runners (otherwise filters for $CI_SERVER_URL)
+    verify_output=$(timeout "${VERIFY_TIMEOUT}" gitlab-runner verify --url= 2>&1) || status=$?
+
+    # timeout exit code is 143 with busybox, and 124 with coreutils
+    if (( status == 143 )) || (( status == 124 )) ; then
+      echo "'gitlab-runner verify' terminated by timeout, not a conclusive failure" >&2
+      exit 0
+    elif (( status > 0 )) ; then
+      exit ${status}
+    fi
+
+    grep -qE "is (alive|valid)" <<<"${verify_output}"
+
+  pre-entrypoint-script: |
 ---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/gitaly/templates/configmap.yml
 apiVersion: v1
@@ -521,6 +736,54 @@ metadata:
     
 data:
   "22": "gitlab/gitlab-gitlab-shell:22::"
+---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+data:
+  # See https://gitlab.com/gitlab-org/cluster-integration/gitlab-agent/-/blob/master/pkg/kascfg/kascfg_proto_docs.md#gitlab-agent-kascfg-ConfigurationFile
+  config.yaml: |
+    agent:
+      kubernetes_api:
+        listen:
+          address: :8154
+        url_path_prefix: /k8s-proxy
+        websocket_token_secret_file: /etc/kas/.gitlab_kas_websocket_token_secret
+      listen:
+        address: :8150
+        websocket: true
+    api:
+      listen:
+        address: :8153
+        authentication_secret_file: /etc/kas/.gitlab_kas_secret
+    gitlab:
+      address: http://gitlab-webservice-default.gitlab.svc:8181
+      authentication_secret_file: /etc/kas/.gitlab_kas_secret
+      external_url: https://gitlab.alexlebens.dev
+    observability:
+      listen:
+        address: :8151
+      liveness_probe:
+        url_path: /liveness
+      readiness_probe:
+        url_path: /readiness
+    private_api:
+      listen:
+        address: :8155
+        authentication_secret_file: /etc/kas/.gitlab_kas_private_api_secret
+    redis:
+      database_index: 0
+      server:
+        address: gitlab-valkey-haproxy:6379
 ---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/migrations/templates/configmap.yaml
 apiVersion: v1
@@ -977,7 +1240,12 @@ data:
           
       backup:
         path: "tmp/backups"   # Relative paths are relative to Rails.root (default: tmp/backups/)
-      
+      gitlab_kas:
+        enabled: true
+        secret_file: /etc/gitlab/kas/.gitlab_kas_secret
+        external_url: "wss://kas.alexlebens.dev"
+        internal_url: "grpc://gitlab-kas.gitlab.svc:8153"
+        
       
       service_ping:
         secret_file: /etc/gitlab/service_ping/.gitlab_service_ping_secret
@@ -1299,7 +1567,12 @@ data:
           
       backup:
         path: "tmp/backups"   # Relative paths are relative to Rails.root (default: tmp/backups/)
-      
+      gitlab_kas:
+        enabled: true
+        secret_file: /etc/gitlab/kas/.gitlab_kas_secret
+        external_url: "wss://kas.alexlebens.dev"
+        internal_url: "grpc://gitlab-kas.gitlab.svc:8153"
+        
       
       service_ping:
         secret_file: /etc/gitlab/service_ping/.gitlab_service_ping_secret
@@ -1651,7 +1924,12 @@ data:
           
       backup:
         path: "tmp/backups"   # Relative paths are relative to Rails.root (default: tmp/backups/)
-      
+      gitlab_kas:
+        enabled: true
+        secret_file: /etc/gitlab/kas/.gitlab_kas_secret
+        external_url: "wss://kas.alexlebens.dev"
+        internal_url: "grpc://gitlab-kas.gitlab.svc:8153"
+        
       
       service_ping:
         secret_file: /etc/gitlab/service_ping/.gitlab_service_ping_secret
@@ -2966,6 +3244,57 @@ data:
       parameters:
         url: "redis://gitlab-valkey-haproxy.gitlab:6379/1"
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: "Role"
+metadata:
+  name: gitlab-gitlab-runner
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+  namespace: "gitlab"
+rules:
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["list","watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get","list","watch","create","patch","update","delete"]
+- apiGroups: [""]
+  resources: ["pods/attach","pods/exec"]
+  verbs: ["get","create","patch","delete"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get","list","watch"]
+- apiGroups: [""]
+  resources: ["configmaps","secrets","services"]
+  verbs: ["get","list","watch","create","patch","update","delete"]
+- apiGroups: [""]
+  resources: ["serviceaccounts"]
+  verbs: ["get"]
+---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: "RoleBinding"
+metadata:
+  name: gitlab-gitlab-runner
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+  namespace: "gitlab"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: "Role"
+  name: gitlab-gitlab-runner
+subjects:
+- kind: ServiceAccount
+  name: "gitlab-gitlab-runner"
+  namespace: "gitlab"
+---
 # Source: gitlab/charts/anubis/templates/common.yaml
 apiVersion: v1
 kind: Service
@@ -3018,6 +3347,27 @@ spec:
     app.kubernetes.io/controller: main
     app.kubernetes.io/instance: gitlab
     app.kubernetes.io/name: cloudflared
+---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: "gitlab-gitlab-runner"
+  namespace: "gitlab"
+  labels:
+    app: "gitlab-gitlab-runner"
+    chart: "gitlab-runner-0.95.2"
+    release: "gitlab"
+    heritage: "Helm"
+spec:
+  ports:
+  - name: "metrics"
+    port: 9252
+    targetPort: "metrics"
+  selector:
+    app: "gitlab-gitlab-runner"
+    release: "gitlab"
+  type: "ClusterIP"
 ---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/gitaly/templates/service.yaml
 apiVersion: v1
@@ -3103,6 +3453,44 @@ spec:
   externalTrafficPolicy: Cluster
   selector:
     app: gitlab-shell
+    release: gitlab
+---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+    
+  annotations:
+    
+spec:
+  type: "ClusterIP"
+  ports:
+    - port: 8150
+      targetPort: 8150
+      protocol: TCP
+      name: tcp-kas-external-api
+    - port: 8153
+      targetPort: 8153
+      protocol: TCP
+      name: tcp-kas-internal-api
+    - port: 8154
+      targetPort: 8154
+      protocol: TCP
+      name: tcp-kas-k8s-api
+    - port: 8151
+      targetPort: http-metrics
+      protocol: TCP
+      name: http-metrics
+  selector:
+    app: kas
     release: gitlab
 ---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/webservice/templates/service.yaml
@@ -3520,6 +3908,135 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab-gitlab-runner
+  namespace: "gitlab"
+  labels:
+    app: gitlab-gitlab-runner
+    chart: gitlab-runner-0.95.2
+    release: "gitlab"
+    heritage: "Helm"
+spec:
+  replicas: 2
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: gitlab-gitlab-runner
+  template:
+    metadata:
+      labels:
+        app: gitlab-gitlab-runner
+        chart: gitlab-runner-0.95.2
+        release: "gitlab"
+        heritage: "Helm"
+      annotations:
+        checksum/configmap: 1b94d95068273bf70a9223d9023459cd81945797e4fa6536de3768b9fb196dff
+        checksum/secrets: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: "9252"
+        gitlab.com/prometheus_port: "9252"
+        gitlab.com/prometheus_scrape: "true"
+    spec:
+      securityContext: 
+        fsGroup: 65533
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 3600
+      serviceAccountName: "gitlab-gitlab-runner"
+      containers:
+      - name: gitlab-gitlab-runner
+        image: registry.gitlab.com/gitlab-org/gitlab-runner:alpine-v19.6.2
+        imagePullPolicy: "IfNotPresent"
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+        lifecycle:
+          preStop:
+            exec:
+              command: ["/entrypoint", "unregister", "--all-runners"]
+        command: ["/usr/bin/dumb-init", "--", "/bin/bash", "/configmaps/entrypoint"]
+        env:        
+        - name: CI_SERVER_URL
+          value: http://gitlab-webservice-default.gitlab:8181
+        - name: RUNNER_EXECUTOR
+          value: "kubernetes"
+        - name: REGISTER_LOCKED
+          value: "false"
+        - name: RUNNER_TAG_LIST
+          value: ""
+        - name: SESSION_SERVER_ADDRESS
+          value:
+        livenessProbe:
+          exec:
+            command: ["/bin/bash", "/configmaps/check-live", "3"]
+          initialDelaySeconds: 60
+          timeoutSeconds: 4
+          periodSeconds: 60
+          successThreshold: 1
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command: ["/usr/bin/pgrep","gitlab.*runner"]
+          initialDelaySeconds: 60
+          timeoutSeconds: 4
+          periodSeconds: 60
+          successThreshold: 1
+          failureThreshold: 3
+        ports:
+        - name: "metrics"
+          containerPort: 9252
+        volumeMounts:
+        - name: projected-secrets
+          mountPath: /secrets
+        - name: etc-gitlab-runner
+          mountPath: /home/gitlab-runner/.gitlab-runner
+        - name: configmaps
+          mountPath: /configmaps
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 20m
+            memory: 64Mi
+      volumes:
+      - name: runner-secrets
+        emptyDir:
+          medium: "Memory"
+      - name: etc-gitlab-runner
+        emptyDir:
+          medium: "Memory"
+      - name: projected-secrets
+        projected:
+          sources:
+            - secret:
+                name: "gitlab-runner-s3-cache"
+            - secret:
+                name: "gitlab-runner-secret"
+                items:
+                  - key: runner-registration-token
+                    path: runner-registration-token
+                  - key: runner-token
+                    path: runner-token
+      - name: configmaps
+        configMap:
+          name: gitlab-gitlab-runner
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app: gitlab-gitlab-runner
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/gitlab-exporter/templates/deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -3909,6 +4426,196 @@ spec:
                 - key: cfssl_ca
                   path: cfssl_ca.crt
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+    app.kubernetes.io/name: gitlab
+    app.kubernetes.io/version: v19.7.0
+  annotations:
+    
+spec:
+  selector:
+    matchLabels:
+      app: kas
+      release: gitlab
+      
+  template:
+    metadata:
+      labels:
+        app: kas
+        chart: kas-10.7.0
+        release: gitlab
+        heritage: Helm
+        
+        app.kubernetes.io/name: gitlab
+        app.kubernetes.io/version: v19.7.0
+        
+      annotations:
+        checksum/config: 1a18c101970e7b44cf70aa909e1b4e45caf55f2dd172b6fd56df2d9c0d48c52f
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      
+      
+      
+      automountServiceAccountToken: false
+      
+      affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: "kubernetes.io/hostname"
+                labelSelector:
+                  matchLabels:
+                        app: kas
+                        release: gitlab
+                        
+                        
+      
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault      
+      
+      initContainers:
+        - name: certificates
+          image: registry.gitlab.com/gitlab-org/build/cng/certificates:v19.7.0  
+          command: ["/scripts/bundle-certificates"]  
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            runAsNonRoot: true
+          env:
+          
+          - name: TZ
+            value: "America/Chicago"
+          
+          
+          volumeMounts:
+          - name: etc-ssl-certs
+            mountPath: /etc/ssl/certs
+            readOnly: false
+          - name: etc-pki-ca-trust-extracted-pem
+            mountPath: /etc/pki/ca-trust/extracted/pem
+            readOnly: false
+          - name: custom-ca-certificates
+            mountPath: /usr/local/share/ca-certificates
+            readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 80Mi
+      containers:
+        
+        - name: kas
+          image: "registry.gitlab.com/gitlab-org/build/cng/gitlab-kas:v19.7.0"                    
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            runAsNonRoot: true
+            runAsUser: 65532
+          args:
+            - "--configuration-file=/etc/kas/config.yaml"
+          env:
+            - name: OWN_PRIVATE_API_HOST
+              value: gitlab-kas.gitlab.svc
+            
+            
+            
+            - name: TZ
+              value: "America/Chicago"
+          ports:
+            - containerPort: 8150
+              name: kas
+            - containerPort: 8154
+              name: kas-k8s-api
+            - containerPort: 8155
+              name: kas-private-api
+            - containerPort: 8151
+              name: http-metrics
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: 8151
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 8151
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: init-etc-kas
+              mountPath: /etc/kas
+              readOnly: true
+            
+            - name: etc-ssl-certs
+              mountPath: /etc/ssl/certs/
+              readOnly: true
+            - name: etc-pki-ca-trust-extracted-pem
+              mountPath: /etc/pki/ca-trust/extracted/pem
+              readOnly: true
+      terminationGracePeriodSeconds: 300
+      volumes:
+      
+      
+      - name: etc-ssl-certs
+        emptyDir:
+          medium: "Memory"
+      - name: etc-pki-ca-trust-extracted-pem
+        emptyDir:
+          medium: "Memory"
+      - name: custom-ca-certificates
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: gitlab-wildcard-tls-ca
+              items:
+                - key: cfssl_ca
+                  path: cfssl_ca.crt
+      - name: init-etc-kas
+        projected:
+          defaultMode: 0440
+          sources:
+            - configMap:
+                name: gitlab-kas
+            - secret:
+                name: "gitlab-gitlab-kas-secret"
+                items:
+                  - key: "kas_shared_secret"
+                    path: .gitlab_kas_secret
+            - secret:
+                name: "gitlab-kas-private-api"
+                items:
+                  - key: "kas_private_api_secret"
+                    path: .gitlab_kas_private_api_secret
+            - secret:
+                name: "gitlab-kas-websocket-token"
+                items:
+                  - key: "kas_websocket_token_secret"
+                    path: .gitlab_kas_websocket_token_secret
+---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/sidekiq/templates/deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -3946,7 +4653,7 @@ spec:
         
         queue-pod-name: all-in-1
       annotations:
-        checksum/configmap: 2d0fe57cd64c50e0074371a1619e894a05f32b320ab840131d4a52410e4c462b
+        checksum/configmap: d0d3adfe3dfe875bf2b9c18ad7d19f06f7ea3a8386d5af3dc6ffacba95654276
         cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
     spec:
       
@@ -4209,7 +4916,12 @@ spec:
                 - key: "secret"
                   path: registry/notificationSecret
           
-          
+          # mount secret for kas
+          - secret:
+              name: "gitlab-gitlab-kas-secret"
+              items:
+                - key: "kas_shared_secret"
+                  path: kas/.gitlab_kas_secret
           
           
           
@@ -4306,7 +5018,7 @@ spec:
         app.kubernetes.io/version: v19.7.0
         
       annotations:
-        checksum/config: e5422c98eade26b2872580d6650f4c2109e3f8b194b210a7af7ae51b275817e7
+        checksum/config: 4b665753527a734f1a578d3900a2018aed7ba05f9779d5b84a25c7208341ffdf
         cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
     spec:
       
@@ -4554,7 +5266,12 @@ spec:
                 - key: config
                   path: .s3cfg
           
-          
+          # mount secret for kas
+          - secret:
+              name: "gitlab-gitlab-kas-secret"
+              items:
+                - key: "kas_shared_secret"
+                  path: kas/.gitlab_kas_secret
           
           
           
@@ -4654,7 +5371,7 @@ spec:
         
         
       annotations:
-        checksum/config: 19fe1037daa623c48f19e4f43e6a2e7d730ad810a6b4c70a8711b687fb438d62
+        checksum/config: ad1aa848e2a4b9dcb1df6b4b8233b0335743db763ed92a9d7635c16c3a57d1d9
         cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
     spec:
       
@@ -5049,7 +5766,12 @@ spec:
                 - key: "shared_secret"
                   path: gitlab-workhorse/secret
           
-          
+          # mount secret for kas
+          - secret:
+              name: "gitlab-gitlab-kas-secret"
+              items:
+                - key: "kas_shared_secret"
+                  path: kas/.gitlab_kas_secret
           
           
           
@@ -5231,6 +5953,36 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: gitlab-gitlab-shell
+  minReplicas: 2
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: AverageValue
+          averageValue: 100m
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gitlab-kas
   minReplicas: 2
   maxReplicas: 2
   metrics:
@@ -5897,7 +6649,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gitlab-migrations-514a14b
+  name: gitlab-migrations-8243990
   namespace: gitlab
   labels:
     app: migrations
@@ -6083,7 +6835,7 @@ spec:
                 - key: "password"
                   path: migrations/initial_root_password
           - secret:
-              name: "gitlab-gitlab-runner-secret"
+              name: "gitlab-runner-secret"
               optional: true
               items:
                 - key: runner-registration-token
@@ -6138,7 +6890,7 @@ spec:
             
             
           annotations:
-            checksum/config: e5422c98eade26b2872580d6650f4c2109e3f8b194b210a7af7ae51b275817e7
+            checksum/config: 4b665753527a734f1a578d3900a2018aed7ba05f9779d5b84a25c7208341ffdf
             cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         spec:
           restartPolicy: OnFailure
@@ -6188,7 +6940,7 @@ spec:
               args:
                 - /bin/bash
                 - -c
-                - test -f /etc/gitlab/.s3cfg && cp /etc/gitlab/.s3cfg $HOME/.s3cfg; backup-utility --skip artifacts,lfs,uploads,packages,external_diffs,terraform_state,ci_secure_files,registry,pages && s3cmd ls s3://gitlab-assets/backups/ | awk '/_gitlab_backup\.tar$/ {print $4}' | sort | head -n -14 | xargs -r s3cmd del
+                - test -f /etc/gitlab/.s3cfg && cp /etc/gitlab/.s3cfg $HOME/.s3cfg; backup-utility --skip db,artifacts,lfs,uploads,packages,external_diffs,terraform_state,ci_secure_files,registry,pages && s3cmd ls s3://gitlab-assets/backups/ | awk '/_gitlab_backup\.tar$/ {print $4}' | sort | head -n -14 | xargs -r s3cmd del
               image: "registry.gitlab.com/gitlab-org/build/cng/gitlab-toolbox-ce:v19.7.0"                            
               securityContext:
                 allowPrivilegeEscalation: false
@@ -6377,7 +7129,12 @@ spec:
                     items:
                       - key: config
                         path: .s3cfg
-                
+                # mount secret for kas
+                - secret:
+                    name: "gitlab-gitlab-kas-secret"
+                    items:
+                      - key: "kas_shared_secret"
+                        path: kas/.gitlab_kas_secret
                 
                 # mount secret for object_store
                 - secret:
@@ -6504,7 +7261,7 @@ spec:
                 - name: JOB_TYPE_TITLE
                   value: ""
                 - name: RCLONE_EXCLUDE_FLAGS
-                  value: "--exclude=tmp/**"
+                  value: "--exclude=tmp/** --exclude=runner-cache/**"
                 - name: BACKUP_MAX_AGE
                   value: ""
                 - name: BACKUP_LATEST_ONLY
@@ -6665,7 +7422,7 @@ spec:
                 - name: JOB_TYPE_TITLE
                   value: ""
                 - name: RCLONE_EXCLUDE_FLAGS
-                  value: "--exclude=tmp/**"
+                  value: "--exclude=tmp/** --exclude=runner-cache/**"
                 - name: BACKUP_MAX_AGE
                   value: ""
                 - name: BACKUP_LATEST_ONLY
@@ -6826,7 +7583,7 @@ spec:
                 - name: JOB_TYPE_TITLE
                   value: ""
                 - name: RCLONE_EXCLUDE_FLAGS
-                  value: "--exclude=tmp/**"
+                  value: "--exclude=tmp/** --exclude=runner-cache/**"
                 - name: BACKUP_MAX_AGE
                   value: ""
                 - name: BACKUP_LATEST_ONLY
@@ -6953,11 +7710,7 @@ spec:
   inheritedMetadata:
     annotations:
       match-regex.version-checker.io/postgres: ^[0-9]+\.[0-9]+-standard-trixie$
-  imageCatalogRef:
-    apiGroup: postgresql.cnpg.io
-    kind: ClusterImageCatalog
-    name: postgresql-standard-trixie
-    major: 19
+  imageName: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:e845b0146b37f13d912461b63b1a25ef4bbc6992e19fa2447f6ec001f4ee06e8"
   imagePullPolicy: IfNotPresent
   postgresUID: 26
   postgresGID: 26
@@ -7581,6 +8334,56 @@ spec:
         key: /s3/b/keys/gitlab-assets
         property: AWS_ACCESS_KEY_ID
     - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: /s3/b/keys/gitlab-assets
+        property: AWS_SECRET_ACCESS_KEY
+---
+# Source: gitlab/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: gitlab-runner-secret
+  namespace: gitlab
+  labels:
+    app.kubernetes.io/name: gitlab-runner-secret
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/part-of: gitlab
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  target:
+    template:
+      engineVersion: v2
+      data:
+        runner-registration-token: ""
+        runner-token: "{{ .token }}"
+  data:
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/gitlab/runner
+        property: token
+---
+# Source: gitlab/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: gitlab-runner-s3-cache
+  namespace: gitlab
+  labels:
+    app.kubernetes.io/name: gitlab-runner-s3-cache
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/part-of: gitlab
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: accesskey
+      remoteRef:
+        key: /s3/b/keys/gitlab-assets
+        property: AWS_ACCESS_KEY_ID
+    - secretKey: secretkey
       remoteRef:
         key: /s3/b/keys/gitlab-assets
         property: AWS_SECRET_ACCESS_KEY
@@ -14324,6 +15127,51 @@ spec:
           port: 8181
           weight: 1
 ---
+# Source: gitlab/templates/http-route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app.kubernetes.io/name: gitlab-kas
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/part-of: gitlab
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: traefik-gateway
+      namespace: traefik
+  hostnames:
+    - kas.alexlebens.dev
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /k8s-proxy
+      timeouts:
+        request: 2h
+        backendRequest: 2h
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: gitlab-kas
+          port: 8154
+          weight: 1
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      timeouts:
+        request: 0s
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: gitlab-kas
+          port: 8150
+          weight: 1
+---
 # Source: gitlab/charts/postgres-cluster/templates/object-store.yaml
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
@@ -15185,6 +16033,29 @@ spec:
       port: metrics
       scrapeTimeout: 10s
 ---
+# Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: "gitlab-gitlab-runner"
+  namespace: "gitlab"
+  labels:
+    app: "gitlab-gitlab-runner"
+    chart: "gitlab-runner-0.95.2"
+    release: "gitlab"
+    heritage: "Helm"
+spec:
+  endpoints:
+  - port: "metrics"
+  namespaceSelector:
+    matchNames:
+      - "gitlab"
+  selector:
+    matchLabels:
+      app: "gitlab-gitlab-runner"
+      release: "gitlab"
+      heritage: "Helm"
+---
 # Source: gitlab/charts/gitlab/charts/gitlab/charts/gitaly/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -15230,6 +16101,30 @@ spec:
       app: gitlab-exporter
       release: gitlab
       
+  endpoints:
+    - port: http-metrics
+      path: /metrics
+---
+# Source: gitlab/charts/gitlab/charts/gitlab/charts/kas/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gitlab-kas
+  namespace: gitlab
+  labels:
+    app: kas
+    chart: kas-10.7.0
+    release: gitlab
+    heritage: Helm
+    
+spec:
+  namespaceSelector:
+    matchNames:
+      - gitlab
+  selector:
+    matchLabels:
+      app: kas
+      release: gitlab
   endpoints:
     - port: http-metrics
       path: /metrics
@@ -15431,7 +16326,16 @@ data:
     generate_secret_if_needed "gitlab-gitaly-secret" --from-literal=token=$(gen_random 'a-zA-Z0-9' 64)
     
     # Gitlab runner secret
-    generate_secret_if_needed "gitlab-gitlab-runner-secret" --from-literal=runner-registration-token=$(gen_random 'a-zA-Z0-9' 64) --from-literal=runner-token=""
+    generate_secret_if_needed "gitlab-runner-secret" --from-literal=runner-registration-token=$(gen_random 'a-zA-Z0-9' 64) --from-literal=runner-token=""
+    
+    # Gitlab-kas secret
+    generate_secret_if_needed "gitlab-gitlab-kas-secret" --from-literal=kas_shared_secret=$(gen_random 'a-zA-Z0-9' 32 | base64 -w 0)
+    
+    # Gitlab-kas private API secret
+    generate_secret_if_needed "gitlab-kas-private-api" --from-literal=kas_private_api_secret=$(gen_random 'a-zA-Z0-9' 32 | base64 -w 0)
+    
+    # Gitlab-kas WebSocket Token secret
+    generate_secret_if_needed "gitlab-kas-websocket-token" --from-literal=kas_websocket_token_secret=$(gen_random_base64 72)
     
     # Registry certificates
     mkdir -p certs
@@ -15575,7 +16479,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gitlab-shared-secrets-018876d
+  name: gitlab-shared-secrets-5639919
   namespace: gitlab
   labels:
     app: gitlab
@@ -15640,7 +16544,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gitlab-shared-secrets-018876d-selfsign
+  name: gitlab-shared-secrets-5639919-selfsign
   namespace: gitlab
   labels:
     app: gitlab
