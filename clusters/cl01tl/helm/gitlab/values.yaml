@@ -1,0 +1,325 @@
+global:
+  edition: ce
+  hosts:
+    domain: alexlebens.dev
+    https: true
+    gitlab:
+      name: gitlab.alexlebens.dev
+    ssh: gitlab.alexlebens.dev
+  gatewayApi:
+    enabled: false
+    installEnvoy: false
+    configureEnvoy: false
+    configureCertmanager: false
+  ingress:
+    enabled: false
+    configureCertmanager: false
+  initialRootPassword:
+    secret: gitlab-initial-root-password
+    key: password
+  psql:
+    host: gitlab-postgres-cluster-rw
+    port: 5432
+    database: app
+    username: app
+    password:
+      secret: gitlab-postgres-cluster-app
+      key: password
+  redis:
+    host: gitlab-valkey-haproxy
+    port: 6379
+    auth:
+      enabled: false
+  minio:
+    enabled: false
+  registry:
+    enabled: false
+  kas:
+    enabled: false
+  pages:
+    enabled: false
+  railsSecrets:
+    secret: gitlab-rails-secret
+  time_zone: America/Chicago
+  antiAffinity: hard
+  appConfig:
+    object_store:
+      enabled: true
+      proxy_download: true
+      connection:
+        secret: gitlab-object-storage
+        key: connection
+      objects:
+        artifacts:
+          bucket: gitlab-assets
+        lfs:
+          bucket: gitlab-assets
+        uploads:
+          bucket: gitlab-assets
+        packages:
+          bucket: gitlab-assets
+        external_diffs:
+          bucket: gitlab-assets
+        terraform_state:
+          bucket: gitlab-assets
+        ci_secure_files:
+          bucket: gitlab-assets
+        dependency_proxy:
+          bucket: gitlab-assets
+    omniauth:
+      enabled: true
+      allowSingleSignOn:
+        - openid_connect
+      blockAutoCreatedUsers: false
+      autoLinkUser:
+        - openid_connect
+      providers:
+        - secret: gitlab-omniauth-provider
+          key: provider
+  monitoring:
+    enabled: true
+
+gitlab:
+  installCertmanager: false
+  upgradeCheck:
+    enabled: false
+  nginx-ingress:
+    enabled: false
+  prometheus:
+    install: false
+  postgresql:
+    install: false
+  redis:
+    install: false
+  registry:
+    enabled: false
+  gitlab-runner:
+    install: false
+  gitlab-zoekt:
+    install: false
+  traefik:
+    install: false
+  shared-secrets:
+    enabled: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 80Mi
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      runAsNonRoot: true
+      capabilities:
+        drop:
+          - ALL
+  gitlab:
+    webservice:
+      helmTests:
+        enabled: false
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      workerProcesses: 2
+      ingress:
+        enabled: false
+      metrics:
+        serviceMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 300m
+          memory: 2Gi
+        limits:
+          memory: 3Gi
+      workhorse:
+        resources:
+          requests:
+            cpu: 20m
+            memory: 100Mi
+    sidekiq:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      concurrency: 10
+      metrics:
+        podMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 200m
+          memory: 1Gi
+        limits:
+          memory: 2Gi
+    gitlab-shell:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 40Mi
+    gitaly:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      persistence:
+        enabled: true
+        storageClass: ceph-block
+        size: 50Gi
+      podLabels:
+        homelab.alexlebens.dev/ha-pre-evict: "true"
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      metrics:
+        serviceMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 100m
+          memory: 600Mi
+        limits:
+          memory: 2Gi
+    migrations:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      resources:
+        requests:
+          cpu: 50m
+          memory: 500Mi
+    toolbox:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      replicas: 1
+      backups:
+        cron:
+          enabled: false
+      resources:
+        requests:
+          cpu: 50m
+          memory: 350Mi
+    gitlab-exporter:
+      enabled: true
+      metrics:
+        serviceMonitor:
+          enabled: true
+    mailroom:
+      enabled: false
+
+pocket-id-client:
+  mode: oidc
+  client:
+    displayName: "GitLab"
+    description: "Git, issues and CI."
+    callbackUrls:
+      - https://gitlab.alexlebens.dev/users/auth/openid_connect/callback
+    allowedUserGroups:
+      - name: platform-admin
+        namespace: pocket-id-operator
+      - name: user
+        namespace: pocket-id-operator
+  seedJob:
+    enabled: true
+
+valkey:
+  ha:
+    enabled: true
+  valkey:
+    resources:
+      requests:
+        cpu: 15m
+        memory: 70Mi
+    replica:
+      replicas: 3
+    sentinel:
+      enabled: true
+    haproxy:
+      enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: valkey
+            app.kubernetes.io/instance: gitlab
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
+
+postgres-cluster:
+  mode: standalone
+  cluster:
+    switchoverDelay: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 768Mi
+    postgresql:
+      parameters:
+        shared_buffers: 512MB
+  recovery:
+    objectStore:
+      index: 1
+  backup:
+    objectStore:
+      index: 1
+    scheduledBackup:
+      suspend: false
+      schedule: "0 0 6 * * *"
+  databases:
+    - name: app
+      ensure: present
+      owner: app
+      extensions:
+        - name: pg_trgm
+          ensure: present
+        - name: btree_gist
+          ensure: present
+        - name: plpgsql
+          ensure: present
+        - name: amcheck
+          ensure: present
+        - name: pg_stat_statements
+          ensure: present
+
+s3-bucket:
+  enabled: true
+  bucketName: gitlab-assets
+  target: b
+
+common-helpers:
+  probe:
+    internal: http://gitlab-webservice-default.gitlab:8181
+    external: https://gitlab.alexlebens.dev
+  grafanaDashboard:
+    enabled: true
+    folder: platform
