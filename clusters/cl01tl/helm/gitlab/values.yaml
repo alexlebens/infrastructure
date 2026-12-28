@@ -1,0 +1,512 @@
+global:
+  edition: ce
+  hosts:
+    domain: alexlebens.dev
+    https: true
+    gitlab:
+      name: gitlab.alexlebens.dev
+    ssh: ssh.gitlab.alexlebens.dev
+  gatewayApi:
+    enabled: false
+    installEnvoy: false
+    configureEnvoy: false
+    configureCertmanager: false
+  ingress:
+    enabled: false
+    configureCertmanager: false
+  initialRootPassword:
+    secret: gitlab-initial-root-password
+    key: password
+  psql:
+    host: gitlab-postgres-cluster-rw
+    port: 5432
+    database: app
+    username: app
+    password:
+      secret: gitlab-postgres-cluster-app
+      key: password
+  redis:
+    host: gitlab-valkey-haproxy
+    port: 6379
+    auth:
+      enabled: false
+  minio:
+    enabled: false
+  registry:
+    enabled: false
+  kas:
+    enabled: false
+  pages:
+    enabled: false
+  railsSecrets:
+    secret: gitlab-rails-secret
+  time_zone: America/Chicago
+  antiAffinity: hard
+  appConfig:
+    object_store:
+      enabled: true
+      proxy_download: true
+      connection:
+        secret: gitlab-object-storage
+        key: connection
+    artifacts:
+      enabled: true
+      bucket: gitlab-assets/artifacts
+    lfs:
+      enabled: true
+      bucket: gitlab-assets/lfs
+    uploads:
+      enabled: true
+      bucket: gitlab-assets/uploads
+    packages:
+      enabled: true
+      bucket: gitlab-assets/packages
+    externalDiffs:
+      enabled: true
+      bucket: gitlab-assets/external-diffs
+    terraformState:
+      enabled: true
+      bucket: gitlab-assets/terraform-state
+    ciSecureFiles:
+      enabled: true
+      bucket: gitlab-assets/ci-secure-files
+    dependencyProxy:
+      enabled: true
+      bucket: gitlab-assets/dependency-proxy
+    backups:
+      bucket: gitlab-assets/backups
+      tmpBucket: gitlab-assets/tmp
+    omniauth:
+      enabled: true
+      allowSingleSignOn:
+        - openid_connect
+      blockAutoCreatedUsers: false
+      autoLinkUser:
+        - openid_connect
+      providers:
+        - secret: gitlab-omniauth-provider
+          key: provider
+  smtp:
+    enabled: true
+    address: postfix.postfix.svc.cluster.local
+    port: 25
+    authentication: ""
+    starttls_auto: false
+    openssl_verify_mode: none
+  email:
+    from: gitlab@alexlebens.dev
+    display_name: GitLab
+    reply_to: noreply@alexlebens.dev
+  monitoring:
+    enabled: true
+
+gitlab:
+  installCertmanager: false
+  upgradeCheck:
+    enabled: false
+  nginx-ingress:
+    enabled: false
+  prometheus:
+    install: false
+  postgresql:
+    install: false
+  redis:
+    install: false
+  registry:
+    enabled: false
+  gitlab-runner:
+    install: false
+  gitlab-zoekt:
+    install: false
+  traefik:
+    install: false
+  shared-secrets:
+    enabled: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 80Mi
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      runAsNonRoot: true
+      capabilities:
+        drop:
+          - ALL
+  gitlab:
+    webservice:
+      helmTests:
+        enabled: false
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      workerProcesses: 2
+      ingress:
+        enabled: false
+      metrics:
+        serviceMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 300m
+          memory: 2Gi
+        limits:
+          memory: 3Gi
+      workhorse:
+        resources:
+          requests:
+            cpu: 20m
+            memory: 100Mi
+    sidekiq:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      concurrency: 10
+      metrics:
+        podMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 200m
+          memory: 1Gi
+        limits:
+          memory: 2Gi
+    gitlab-shell:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      service:
+        type: LoadBalancer
+        annotations:
+          tailscale.com/expose: "true"
+          lbipam.cilium.io/ips: "10.234.0.37"
+          external-dns.kubernetes.io/hostname: ssh.gitlab.alexlebens.dev
+      resources:
+        requests:
+          cpu: 10m
+          memory: 40Mi
+    gitaly:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      persistence:
+        enabled: true
+        storageClass: ceph-block
+        size: 50Gi
+      podLabels:
+        homelab.alexlebens.dev/ha-pre-evict: "true"
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      metrics:
+        serviceMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 100m
+          memory: 600Mi
+        limits:
+          memory: 2Gi
+    migrations:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      resources:
+        requests:
+          cpu: 50m
+          memory: 500Mi
+    toolbox:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      replicas: 1
+      backups:
+        cron:
+          enabled: true
+          schedule: "0 0 * * *"
+          extraArgs: >-
+            --skip artifacts,lfs,uploads,packages,external_diffs,terraform_state,ci_secure_files,registry,pages && s3cmd
+            ls s3://gitlab-assets/backups/ | awk '/_gitlab_backup\.tar$/ {print $4}' | sort | head -n -14 | xargs -r
+            s3cmd del
+          resources:
+            requests:
+              cpu: 50m
+              memory: 500Mi
+          persistence:
+            enabled: true
+            useGenericEphemeralVolume: true
+            storageClass: local-storage
+            size: 10Gi
+        objectStorage:
+          backend: s3
+          config:
+            secret: gitlab-backup-s3cfg
+            key: config
+      resources:
+        requests:
+          cpu: 50m
+          memory: 350Mi
+    gitlab-exporter:
+      enabled: true
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+      metrics:
+        serviceMonitor:
+          enabled: true
+    mailroom:
+      enabled: false
+
+anubis:
+  global:
+    nameOverride: anubis
+    fullnameOverride: anubis
+  controllers:
+    main:
+      replicas: 2
+      type: deployment
+      strategy: RollingUpdate
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          seccompProfile:
+            type: RuntimeDefault
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          image:
+            repository: ghcr.io/techarohq/anubis
+            tag: v1.29.1@sha256:077444e53e9b6b92ed8c6a71074b5327911109a6a8e1c87b57aa8ef03919f76d
+          env:
+            - name: BIND
+              value: :8080
+            - name: DIFFICULTY
+              value: 4
+            - name: ED25519_PRIVATE_KEY_HEX
+              valueFrom:
+                secretKeyRef:
+                  name: anubis-private-key
+                  key: ED25519_PRIVATE_KEY_HEX
+            - name: METRICS_BIND
+              value: :9090
+            - name: SERVE_ROBOTS_TXT
+              value: true
+            - name: TARGET
+              value: http://gitlab-webservice-default.gitlab:8181
+            - name: REDIS_URL
+              value: redis://gitlab-valkey-haproxy.gitlab:6379/1
+            - name: OG_PASSTHROUGH
+              value: true
+            - name: OG_EXPIRY_TIME
+              value: 24h
+            - name: POLICY_FNAME
+              value: /config/botPolicies.yaml
+          resources:
+            requests:
+              cpu: 10m
+              memory: 60Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8080
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8080
+  service:
+    main:
+      forceRename: anubis
+      ports:
+        http:
+          port: 80
+          targetPort: 8080
+        metrics:
+          port: 9090
+  serviceMonitor:
+    main:
+      serviceName: anubis
+      endpoints:
+        - port: metrics
+  persistence:
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+    policy:
+      type: configMap
+      name: anubis-policy
+      advancedMounts:
+        main:
+          main:
+            - path: /config/botPolicies.yaml
+              subPath: botPolicies.yaml
+
+pocket-id-client:
+  mode: oidc
+  client:
+    displayName: "GitLab"
+    description: "Git, issues and CI."
+    callbackUrls:
+      - https://gitlab.alexlebens.dev/users/auth/openid_connect/callback
+    allowedUserGroups:
+      - name: platform-admin
+        namespace: pocket-id-operator
+      - name: user
+        namespace: pocket-id-operator
+  seedJob:
+    enabled: true
+
+cloudflared:
+  probe:
+    enabled: true
+    targetUrl: https://gitlab.alexlebens.dev/explore/projects
+
+valkey:
+  ha:
+    enabled: true
+  valkey:
+    resources:
+      requests:
+        cpu: 15m
+        memory: 70Mi
+    replica:
+      replicas: 3
+    sentinel:
+      enabled: true
+    haproxy:
+      enabled: true
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: valkey
+            app.kubernetes.io/instance: gitlab
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
+
+postgres-cluster:
+  mode: standalone
+  cluster:
+    switchoverDelay: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 768Mi
+    postgresql:
+      parameters:
+        shared_buffers: 512MB
+  recovery:
+    objectStore:
+      index: 1
+  backup:
+    objectStore:
+      index: 1
+    scheduledBackup:
+      suspend: false
+      schedule: "0 0 6 * * *"
+  databases:
+    - name: app
+      ensure: present
+      owner: app
+      extensions:
+        - name: pg_trgm
+          ensure: present
+        - name: btree_gist
+          ensure: present
+        - name: plpgsql
+          ensure: present
+        - name: amcheck
+          ensure: present
+        - name: pg_stat_statements
+          ensure: present
+
+s3-bucket:
+  enabled: true
+  bucketName: gitlab-assets
+  target: b
+  backups:
+    a:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "15 0 * * *"
+      destination:
+        bucketName: gitlab-assets
+    c:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "15 0 * * 0"
+      destination:
+        bucketName: gitlab-assets
+    d:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "20 0 * * 0"
+      destination:
+        bucketName: gitlab-assets-045dd2763cb6088d
+      lifecycle:
+        disableVersioning: true
+        daysFromHidingToDeleting: 7
+
+common-helpers:
+  probe:
+    internal: http://gitlab-webservice-default.gitlab:8181
+    external: https://gitlab.alexlebens.dev
+  grafanaDashboard:
+    enabled: true
+    folder: platform
