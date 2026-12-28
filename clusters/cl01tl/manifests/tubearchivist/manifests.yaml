@@ -391,6 +391,65 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/controller: metrics
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.5.1
+  namespace: tubearchivist
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: metrics
+      app.kubernetes.io/instance: tubearchivist
+      app.kubernetes.io/name: tubearchivist
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: metrics
+        app.kubernetes.io/instance: tubearchivist
+        app.kubernetes.io/name: tubearchivist
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: tubearchivist
+      automountServiceAccountToken: false
+      securityContext: 
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - --es.uri=https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
+          - --es.ssl-skip-verify
+          image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6
+          name: main
+          resources:
+            requests:
+              cpu: 1m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: tubearchivist-main
   labels:
     app.kubernetes.io/controller: main
@@ -578,6 +637,10 @@ spec:
             value: "true"
           - name: OAUTH2_PROXY_EMAIL_DOMAINS
             value: '*'
+          - name: OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS
+            value: "true"
+          - name: OAUTH2_PROXY_OIDC_EXTRA_AUDIENCES
+            value: https://oauth2-proxy.alexlebens.dev
           - name: OAUTH2_PROXY_SKIP_AUTH_ROUTES
             value: ^/static/.*|^/img/.*|^/favicon.*
           - name: OAUTH2_PROXY_SKIP_AUTH_STRIP_HEADERS
@@ -612,65 +675,6 @@ spec:
         - name: youtube
           persistentVolumeClaim:
             claimName: tubearchivist-nfs-storage
----
-# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: tubearchivist-metrics
-  labels:
-    app.kubernetes.io/controller: metrics
-    app.kubernetes.io/instance: tubearchivist
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tubearchivist
-    helm.sh/chart: tubearchivist-5.5.1
-  namespace: tubearchivist
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: metrics
-      app.kubernetes.io/instance: tubearchivist
-      app.kubernetes.io/name: tubearchivist
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: metrics
-        app.kubernetes.io/instance: tubearchivist
-        app.kubernetes.io/name: tubearchivist
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: tubearchivist
-      automountServiceAccountToken: false
-      securityContext: 
-        runAsGroup: 65534
-        runAsNonRoot: true
-        runAsUser: 65534
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - args:
-          - --es.uri=https://elasticsearch-tubearchivist-es-http.tubearchivist:9200
-          - --es.ssl-skip-verify
-          image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6
-          name: main
-          resources:
-            requests:
-              cpu: 1m
-              memory: 16Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
 ---
 # Source: tubearchivist/charts/valkey/charts/valkey/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -1147,16 +1151,16 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: Probe
 metadata:
-  name: blackbox-cl02tl-tubearchivist-http-2xx
+  name: blackbox-cl02tl-tubearchivist-http-2xx-oauth2
   namespace: tubearchivist
   labels:
-    app.kubernetes.io/name: blackbox-cl02tl-tubearchivist-http-2xx
+    app.kubernetes.io/name: blackbox-cl02tl-tubearchivist-http-2xx-oauth2
     app.kubernetes.io/instance: tubearchivist
     app.kubernetes.io/part-of: tubearchivist
 spec:
   prober:
     url: blackbox-cl02tl.alexlebens.dev:9115
-  module: http_2xx
+  module: http_2xx_oauth2
   targets:
     staticConfig:
       static:
@@ -1398,30 +1402,6 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: tubearchivist-metrics
-  labels:
-    app.kubernetes.io/instance: tubearchivist
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: tubearchivist
-    helm.sh/chart: tubearchivist-5.5.1
-  namespace: tubearchivist
-spec:
-  jobLabel: app.kubernetes.io/name
-  namespaceSelector:
-    matchNames:
-      - tubearchivist
-  selector:
-    matchLabels:
-      app.kubernetes.io/service: tubearchivist-metrics
-      app.kubernetes.io/name: tubearchivist
-      app.kubernetes.io/instance: tubearchivist
-  endpoints:
-    - port: metrics
----
-# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
   name: tubearchivist-oauth
   labels:
     app.kubernetes.io/instance: tubearchivist
@@ -1441,6 +1421,30 @@ spec:
       app.kubernetes.io/instance: tubearchivist
   endpoints:
     - port: oauth-metrics
+---
+# Source: tubearchivist/charts/tubearchivist/templates/common.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tubearchivist-metrics
+  labels:
+    app.kubernetes.io/instance: tubearchivist
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: tubearchivist
+    helm.sh/chart: tubearchivist-5.5.1
+  namespace: tubearchivist
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - tubearchivist
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: tubearchivist-metrics
+      app.kubernetes.io/name: tubearchivist
+      app.kubernetes.io/instance: tubearchivist
+  endpoints:
+    - port: metrics
 ---
 # Source: tubearchivist/charts/valkey/charts/valkey/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
