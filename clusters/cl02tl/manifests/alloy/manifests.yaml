@@ -174,7 +174,19 @@ data:
     prometheus.scrape "node" {
       targets         = discovery.relabel.node.output
       scrape_interval = "30s"
-      forward_to      = [prometheus.remote_write.cl01tl.receiver]
+      forward_to      = [prometheus.relabel.node.receiver]
+    }
+    
+    prometheus.relabel "node" {
+      forward_to = [prometheus.remote_write.cl01tl.receiver]
+    
+      rule {
+        source_labels = ["__name__"]
+        regex         = "node_uname_info"
+        target_label  = "nodename"
+        replacement   = sys.env("HOSTNAME")
+        action        = "replace"
+      }
     }
     
     discovery.kubernetes "nodes" {
@@ -219,6 +231,136 @@ data:
       bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
       tls_config {
         ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+      }
+      forward_to = [prometheus.remote_write.cl01tl.receiver]
+    }
+    
+    discovery.relabel "kubelet" {
+      targets = discovery.kubernetes.nodes.targets
+    
+      rule {
+        target_label = "__address__"
+        replacement  = "kubernetes.default.svc:443"
+        action       = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_name"]
+        regex         = "(.+)"
+        target_label  = "__metrics_path__"
+        replacement   = "/api/v1/nodes/${1}/proxy/metrics"
+        action        = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_name"]
+        target_label  = "node"
+        action        = "replace"
+      }
+      rule {
+        target_label = "job"
+        replacement  = "kubelet"
+        action       = "replace"
+      }
+      rule {
+        target_label = "metrics_path"
+        replacement  = "/metrics"
+        action       = "replace"
+      }
+    }
+    
+    prometheus.scrape "kubelet" {
+      targets           = discovery.relabel.kubelet.output
+      scheme            = "https"
+      scrape_interval   = "30s"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+      }
+      forward_to = [prometheus.remote_write.cl01tl.receiver]
+    }
+    
+    discovery.relabel "etcd" {
+      targets = discovery.kubernetes.nodes.targets
+    
+      rule {
+        source_labels = ["__meta_kubernetes_node_labelpresent_node_role_kubernetes_io_control_plane"]
+        regex         = "true"
+        action        = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_address_InternalIP"]
+        regex         = "(.+)"
+        target_label  = "__address__"
+        replacement   = "${1}:2381"
+        action        = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_address_InternalIP"]
+        regex         = "(.+)"
+        target_label  = "instance"
+        replacement   = "${1}:2381"
+        action        = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_name"]
+        target_label  = "node"
+        action        = "replace"
+      }
+      rule {
+        target_label = "job"
+        replacement  = "kube-etcd"
+        action       = "replace"
+      }
+    }
+    
+    prometheus.scrape "etcd" {
+      targets         = discovery.relabel.etcd.output
+      scheme          = "http"
+      scrape_interval = "30s"
+      forward_to      = [prometheus.remote_write.cl01tl.receiver]
+    }
+    
+    discovery.relabel "apiserver" {
+      targets = discovery.kubernetes.nodes.targets
+    
+      rule {
+        source_labels = ["__meta_kubernetes_node_labelpresent_node_role_kubernetes_io_control_plane"]
+        regex         = "true"
+        action        = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_address_InternalIP"]
+        regex         = "(.+)"
+        target_label  = "__address__"
+        replacement   = "${1}:6443"
+        action        = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_address_InternalIP"]
+        regex         = "(.+)"
+        target_label  = "instance"
+        replacement   = "${1}:6443"
+        action        = "replace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_node_name"]
+        target_label  = "node"
+        action        = "replace"
+      }
+      rule {
+        target_label = "job"
+        replacement  = "apiserver"
+        action       = "replace"
+      }
+    }
+    
+    prometheus.scrape "apiserver" {
+      targets           = discovery.relabel.apiserver.output
+      scheme            = "https"
+      scrape_interval   = "30s"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file     = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        server_name = "kubernetes"
       }
       forward_to = [prometheus.remote_write.cl01tl.receiver]
     }
@@ -430,6 +572,10 @@ rules:
       - nodes/proxy
     verbs:
       - get
+  - nonResourceURLs:
+      - /metrics
+    verbs:
+      - get
 ---
 # Source: alloy/charts/alloy/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -602,3 +748,27 @@ spec:
         - name: varlog
           hostPath:
             path: /var/log
+---
+# Source: alloy/charts/alloy/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: alloy
+  namespace: alloy
+  labels:
+    helm.sh/chart: alloy-1.17.0
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/version: "v1.23.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: alloy
+    app.kubernetes.io/component: metrics
+spec:
+  endpoints:
+  - port: http-metrics
+    scheme: http
+    honorLabels: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+      app.kubernetes.io/instance: alloy
