@@ -9,5 +9,8 @@
 - Ensure all template filenames strictly use kebab-case resource kind naming (e.g., `config-map.yaml`, never
   `config.yaml`).
 - When creating, refactoring, or standardizing Helm charts, load the `helm-chart-authoring` skill.
+- Always format edited chart files (`values.yaml`, `Chart.yaml`, dashboard JSON, markdown, etc., excluding `templates/`
+  and `*.sops.yaml` per `.prettierignore`) with `mise x -- prettier --write <files>` and verify with
+  `mise run check:prettier` (or `mise x -- prettier --check <files>` if unrelated files are dirty).
 - Whenever adding, removing, or modifying a Helm chart or schedule, update the corresponding documentation in `docs/`
   following `docs/.agents/rules/docs-core.md`.

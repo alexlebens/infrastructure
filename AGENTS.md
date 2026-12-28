@@ -20,6 +20,9 @@
 - **Conventions**: Consult `helm-chart-authoring` skill for ordering and modular refs (`databases-*`, `secrets-openbao`,
   `storage-s3`, `auth-sso`). Consult `.agents/rules/talos-core.md` and the `talos` skill for multi-cluster Talos
   operations (`TALOS_CLUSTER=<cluster> mise run talos:*`).
+- **Formatting**: Always format edited files with `mise x -- prettier --write <files>` (respecting `.prettierignore`)
+  and verify with `mise run check:prettier` (or `mise x -- prettier --check <files>` if unrelated files are dirty)
+  before finishing so CI's `prettier.yaml` workflow passes.
 - **Documentation Sync**: Any addition, removal, or modification to applications, charts, hosts, schedules, or
   infrastructure configuration MUST be reflected in the sibling `docs/` repository (following
   `docs/.agents/rules/docs-core.md`).
