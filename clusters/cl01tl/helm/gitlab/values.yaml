@@ -189,6 +189,7 @@ gitlab:
       service:
         type: LoadBalancer
         annotations:
+          tailscale.com/expose: "true"
           lbipam.cilium.io/ips: "10.234.0.37"
           external-dns.kubernetes.io/hostname: ssh.gitlab.alexlebens.dev
       resources:
@@ -247,7 +248,24 @@ gitlab:
       replicas: 1
       backups:
         cron:
-          enabled: false
+          enabled: true
+          schedule: "0 0 * * *"
+          extraArgs:
+            "--skip artifacts,lfs,uploads,packages,external_diffs,terraform_state,ci_secure_files,registry,pages"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 500Mi
+          persistence:
+            enabled: true
+            useGenericEphemeralVolume: true
+            storageClass: local-storage
+            size: 10Gi
+        objectStorage:
+          backend: s3
+          config:
+            secret: gitlab-backup-s3cfg
+            key: config
       resources:
         requests:
           cpu: 50m
@@ -271,8 +289,8 @@ anubis:
     fullnameOverride: anubis
   controllers:
     main:
-      type: deployment
       replicas: 2
+      type: deployment
       strategy: RollingUpdate
       pod:
         securityContext:
@@ -471,6 +489,17 @@ s3-bucket:
         schedule: "15 0 * * 0"
       destination:
         bucketName: gitlab-assets
+    d:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "20 0 * * 0"
+      destination:
+        bucketName: gitlab-assets-045dd2763cb6088d
+      lifecycle:
+        disableVersioning: true
+        daysFromHidingToDeleting: 7
 
 common-helpers:
   probe:
