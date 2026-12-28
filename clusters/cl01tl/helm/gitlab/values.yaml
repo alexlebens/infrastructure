@@ -6,6 +6,8 @@ global:
     gitlab:
       name: gitlab.alexlebens.dev
     ssh: ssh.gitlab.alexlebens.dev
+    kas:
+      name: kas.alexlebens.dev
   gatewayApi:
     enabled: false
     installEnvoy: false
@@ -35,9 +37,12 @@ global:
   registry:
     enabled: false
   kas:
-    enabled: false
+    enabled: true
   pages:
     enabled: false
+  runner:
+    registrationToken:
+      secret: gitlab-runner-secret
   railsSecrets:
     secret: gitlab-rails-secret
   time_zone: America/Chicago
@@ -115,7 +120,82 @@ gitlab:
   registry:
     enabled: false
   gitlab-runner:
-    install: false
+    install: true
+    replicas: 2
+    gitlabUrl: http://gitlab-webservice-default.gitlab:8181
+    concurrent: 10
+    unregisterRunners: true
+    rbac:
+      create: true
+      rules:
+        - apiGroups: [""]
+          resources: ["events"]
+          verbs: ["list", "watch"]
+        - apiGroups: [""]
+          resources: ["pods"]
+          verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+        - apiGroups: [""]
+          resources: ["pods/attach", "pods/exec"]
+          verbs: ["get", "create", "patch", "delete"]
+        - apiGroups: [""]
+          resources: ["pods/log"]
+          verbs: ["get", "list", "watch"]
+        - apiGroups: [""]
+          resources: ["configmaps", "secrets", "services"]
+          verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+        - apiGroups: [""]
+          resources: ["serviceaccounts"]
+          verbs: ["get"]
+    service:
+      enabled: true
+    metrics:
+      enabled: true
+      serviceMonitor:
+        enabled: true
+    podDisruptionBudget:
+      maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app: gitlab-gitlab-runner
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+    runners:
+      secret: gitlab-runner-secret
+      cache:
+        secretName: gitlab-runner-s3-cache
+      config: |
+        [[runners]]
+          clone_url = "http://gitlab-webservice-default.gitlab:8181"
+          [runners.cache]
+            Type = "s3"
+            Path = "runner-cache"
+            Shared = true
+            [runners.cache.s3]
+              ServerAddress = "cluster-b.garage-b:3900"
+              BucketName = "gitlab-assets"
+              BucketLocation = "garage"
+              Insecure = true
+              AuthenticationType = "access-key"
+          [runners.kubernetes]
+            namespace = "{{.Release.Namespace}}"
+            image = "harbor.alexlebens.dev/ci-images/runner:latest"
+            pull_policy = ["always"]
+            poll_timeout = 300
+            cleanup_grace_period_seconds = 60
+            cpu_request = "100m"
+            memory_request = "256Mi"
+            service_cpu_request = "50m"
+            service_memory_request = "128Mi"
+            helper_cpu_request = "50m"
+            helper_memory_request = "128Mi"
   gitlab-zoekt:
     install: false
   traefik:
@@ -284,6 +364,23 @@ gitlab:
       metrics:
         serviceMonitor:
           enabled: true
+    kas:
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 80Mi
+      minReplicas: 2
+      maxReplicas: 2
+      metrics:
+        serviceMonitor:
+          enabled: true
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 512Mi
     mailroom:
       enabled: false
 
@@ -484,6 +581,7 @@ s3-bucket:
       enabled: true
       exclude:
         - "tmp/**"
+        - "runner-cache/**"
       cronJob:
         schedule: "15 0 * * *"
       destination:
@@ -492,6 +590,7 @@ s3-bucket:
       enabled: true
       exclude:
         - "tmp/**"
+        - "runner-cache/**"
       cronJob:
         schedule: "15 0 * * 0"
       destination:
@@ -500,6 +599,7 @@ s3-bucket:
       enabled: true
       exclude:
         - "tmp/**"
+        - "runner-cache/**"
       cronJob:
         schedule: "20 0 * * 0"
       destination:
