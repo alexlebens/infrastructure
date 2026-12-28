@@ -5,7 +5,7 @@ global:
     https: true
     gitlab:
       name: gitlab.alexlebens.dev
-    ssh: gitlab.alexlebens.dev
+    ssh: ssh.gitlab.alexlebens.dev
   gatewayApi:
     enabled: false
     installEnvoy: false
@@ -49,23 +49,33 @@ global:
       connection:
         secret: gitlab-object-storage
         key: connection
-      objects:
-        artifacts:
-          bucket: gitlab-assets
-        lfs:
-          bucket: gitlab-assets
-        uploads:
-          bucket: gitlab-assets
-        packages:
-          bucket: gitlab-assets
-        external_diffs:
-          bucket: gitlab-assets
-        terraform_state:
-          bucket: gitlab-assets
-        ci_secure_files:
-          bucket: gitlab-assets
-        dependency_proxy:
-          bucket: gitlab-assets
+    artifacts:
+      enabled: true
+      bucket: gitlab-assets/artifacts
+    lfs:
+      enabled: true
+      bucket: gitlab-assets/lfs
+    uploads:
+      enabled: true
+      bucket: gitlab-assets/uploads
+    packages:
+      enabled: true
+      bucket: gitlab-assets/packages
+    externalDiffs:
+      enabled: true
+      bucket: gitlab-assets/external-diffs
+    terraformState:
+      enabled: true
+      bucket: gitlab-assets/terraform-state
+    ciSecureFiles:
+      enabled: true
+      bucket: gitlab-assets/ci-secure-files
+    dependencyProxy:
+      enabled: true
+      bucket: gitlab-assets/dependency-proxy
+    backups:
+      bucket: gitlab-assets/backups
+      tmpBucket: gitlab-assets/tmp
     omniauth:
       enabled: true
       allowSingleSignOn:
@@ -76,6 +86,17 @@ global:
       providers:
         - secret: gitlab-omniauth-provider
           key: provider
+  smtp:
+    enabled: true
+    address: postfix.postfix.svc.cluster.local
+    port: 25
+    authentication: ""
+    starttls_auto: false
+    openssl_verify_mode: none
+  email:
+    from: gitlab@alexlebens.dev
+    display_name: GitLab
+    reply_to: noreply@alexlebens.dev
   monitoring:
     enabled: true
 
@@ -165,6 +186,11 @@ gitlab:
             memory: 80Mi
       minReplicas: 2
       maxReplicas: 2
+      service:
+        type: LoadBalancer
+        annotations:
+          lbipam.cilium.io/ips: "10.234.0.37"
+          external-dns.kubernetes.io/hostname: ssh.gitlab.alexlebens.dev
       resources:
         requests:
           cpu: 10m
@@ -228,11 +254,119 @@ gitlab:
           memory: 350Mi
     gitlab-exporter:
       enabled: true
+      init:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
       metrics:
         serviceMonitor:
           enabled: true
     mailroom:
       enabled: false
+
+anubis:
+  global:
+    nameOverride: anubis
+    fullnameOverride: anubis
+  controllers:
+    main:
+      type: deployment
+      replicas: 2
+      strategy: RollingUpdate
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          seccompProfile:
+            type: RuntimeDefault
+      containers:
+        main:
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          image:
+            repository: ghcr.io/techarohq/anubis
+            tag: v1.29.1@sha256:077444e53e9b6b92ed8c6a71074b5327911109a6a8e1c87b57aa8ef03919f76d
+          env:
+            - name: BIND
+              value: :8080
+            - name: DIFFICULTY
+              value: 4
+            - name: ED25519_PRIVATE_KEY_HEX
+              valueFrom:
+                secretKeyRef:
+                  name: anubis-private-key
+                  key: ED25519_PRIVATE_KEY_HEX
+            - name: METRICS_BIND
+              value: :9090
+            - name: SERVE_ROBOTS_TXT
+              value: true
+            - name: TARGET
+              value: http://gitlab-webservice-default.gitlab:8181
+            - name: REDIS_URL
+              value: redis://gitlab-valkey-haproxy.gitlab:6379/1
+            - name: OG_PASSTHROUGH
+              value: true
+            - name: OG_EXPIRY_TIME
+              value: 24h
+            - name: POLICY_FNAME
+              value: /config/botPolicies.yaml
+          resources:
+            requests:
+              cpu: 10m
+              memory: 60Mi
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8080
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                tcpSocket:
+                  port: 8080
+  service:
+    main:
+      forceRename: anubis
+      ports:
+        http:
+          port: 80
+          targetPort: 8080
+        metrics:
+          port: 9090
+  serviceMonitor:
+    main:
+      serviceName: anubis
+      endpoints:
+        - port: metrics
+  persistence:
+    tmp:
+      type: emptyDir
+      advancedMounts:
+        main:
+          main:
+            - path: /tmp
+    policy:
+      type: configMap
+      name: anubis-policy
+      advancedMounts:
+        main:
+          main:
+            - path: /config/botPolicies.yaml
+              subPath: botPolicies.yaml
 
 pocket-id-client:
   mode: oidc
@@ -248,6 +382,11 @@ pocket-id-client:
         namespace: pocket-id-operator
   seedJob:
     enabled: true
+
+cloudflared:
+  probe:
+    enabled: true
+    targetUrl: https://gitlab.alexlebens.dev/explore/projects
 
 valkey:
   ha:
@@ -315,6 +454,23 @@ s3-bucket:
   enabled: true
   bucketName: gitlab-assets
   target: b
+  backups:
+    a:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "15 0 * * *"
+      destination:
+        bucketName: gitlab-assets
+    c:
+      enabled: true
+      exclude:
+        - "tmp/**"
+      cronJob:
+        schedule: "15 0 * * 0"
+      destination:
+        bucketName: gitlab-assets
 
 common-helpers:
   probe:
