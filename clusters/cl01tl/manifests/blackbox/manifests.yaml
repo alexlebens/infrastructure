@@ -265,6 +265,32 @@ spec:
         secret:
           secretName: blackbox-exporter-config
 ---
+# Source: blackbox/charts/pocket-id-client/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: blackbox-oidc-secret
+  namespace: blackbox
+  labels:
+    app.kubernetes.io/name: blackbox-oidc-secret
+    helm.sh/chart: pocket-id-client-1.2.0
+    app.kubernetes.io/instance: blackbox
+    app.kubernetes.io/part-of: blackbox
+    app.kubernetes.io/managed-by: Helm
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: clientId
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/blackbox
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/blackbox
+        property: clientSecret
+---
 # Source: blackbox/templates/external-secret.yaml
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
@@ -279,11 +305,88 @@ spec:
   secretStoreRef:
     kind: ClusterSecretStore
     name: openbao
+  target:
+    template:
+      engineVersion: v2
+      data:
+        blackbox.yaml: |
+          modules:
+            http_2xx:
+              prober: http
+              timeout: 5s
+              http:
+                valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+                valid_status_codes: []
+                method: GET
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+            http_2xx_oauth2:
+              prober: http
+              timeout: 10s
+              http:
+                valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+                valid_status_codes: []
+                method: GET
+                follow_redirects: false
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+                oauth2:
+                  client_id: "{{ .clientId }}"
+                  client_secret: "{{ .clientSecret }}"
+                  token_url: "https://auth.alexlebens.dev/api/oidc/token"
+                  endpoint_params:
+                    resource: "https://oauth2-proxy.alexlebens.dev"
+            http_401:
+              prober: http
+              timeout: 5s
+              http:
+                valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+                valid_status_codes: [401]
+                method: GET
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+            http_401_insecure:
+              prober: http
+              timeout: 5s
+              http:
+                valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+                valid_status_codes: [401]
+                method: GET
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+                tls_config:
+                  insecure_skip_verify: true
+            http_403:
+              prober: http
+              timeout: 5s
+              http:
+                valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+                valid_status_codes: [403]
+                method: GET
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+            tcp_connect:
+              prober: tcp
+              timeout: 5s
+              tcp:
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+            tcp_tls:
+              prober: tcp
+              timeout: 5s
+              tcp:
+                preferred_ip_protocol: "ip4"
+                ip_protocol_fallback: false
+                tls: true
   data:
-    - secretKey: blackbox.yaml
+    - secretKey: clientId
       remoteRef:
-        key: /cl01tl/blackbox/config
-        property: blackbox.yaml
+        key: /cl01tl/pocket-id/oidc/blackbox
+        property: clientId
+    - secretKey: clientSecret
+      remoteRef:
+        key: /cl01tl/pocket-id/oidc/blackbox
+        property: clientSecret
 ---
 # Source: blackbox/templates/grafana-dashboard.yaml
 apiVersion: grafana.integreatly.org/v1beta1
@@ -761,7 +864,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "max by (instance, prober) (label_replace(label_replace(probe_success{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "max by (cluster, instance, prober) (label_replace(label_replace(probe_success{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -773,7 +876,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "max by (instance, prober) (label_replace(label_replace(probe_http_ssl{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "max by (cluster, instance, prober) (label_replace(label_replace(probe_http_ssl{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -785,7 +888,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "min by (instance, prober) (label_replace(label_replace((probe_ssl_earliest_cert_expiry{job=~\"$job\", instance=~\"$instance\"} - time()) / 3600 / 24, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "min by (cluster, instance, prober) (label_replace(label_replace((probe_ssl_earliest_cert_expiry{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"} - time()) / 3600 / 24, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -797,7 +900,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "max by (instance, prober) (label_replace(label_replace(probe_http_status_code{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "max by (cluster, instance, prober) (label_replace(label_replace(probe_http_status_code{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -809,7 +912,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "avg by (instance, prober) (label_replace(label_replace(avg_over_time(probe_duration_seconds{job=~\"$job\", instance=~\"$instance\"}[1m]), \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "avg by (cluster, instance, prober) (label_replace(label_replace(avg_over_time(probe_duration_seconds{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}[1m]), \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -821,7 +924,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "max by (instance, prober, version) (label_replace(label_replace(probe_tls_version_info{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "max by (cluster, instance, prober, version) (label_replace(label_replace(probe_tls_version_info{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -833,7 +936,7 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "avg by (instance, prober) (label_replace(label_replace(avg_over_time(probe_dns_lookup_time_seconds{job=~\"$job\", instance=~\"$instance\"}[1m]), \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "avg by (cluster, instance, prober) (label_replace(label_replace(avg_over_time(probe_dns_lookup_time_seconds{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}[1m]), \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "format": "table",
               "instant": true,
               "interval": "",
@@ -844,10 +947,8 @@ spec:
           "title": "Probe Overview",
           "transformations": [
             {
-              "id": "seriesToColumns",
-              "options": {
-                "byField": "prober"
-              }
+              "id": "merge",
+              "options": {}
             },
             {
               "id": "organize",
@@ -873,14 +974,15 @@ spec:
                   "Value #F": true
                 },
                 "indexByName": {
-                  "prober": 0,
-                  "Value #A": 1,
-                  "Value #D": 2,
-                  "Value #B": 3,
-                  "version": 4,
-                  "Value #C": 5,
-                  "Value #E": 6,
-                  "Value #G": 7
+                  "cluster": 0,
+                  "prober": 1,
+                  "Value #A": 2,
+                  "Value #D": 3,
+                  "Value #B": 4,
+                  "version": 5,
+                  "Value #C": 6,
+                  "Value #E": 7,
+                  "Value #G": 8
                 },
                 "renameByName": {
                   "prober": "Prober",
@@ -891,7 +993,8 @@ spec:
                   "Value #E": "Probe Duration (s)",
                   "version": "TLS Version",
                   "Value #F": "",
-                  "Value #G": "DNS Lookup Duration (s)"
+                  "Value #G": "DNS Lookup Duration (s)",
+                  "cluster": "Cluster"
                 }
               }
             }
@@ -974,11 +1077,11 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "max by (instance, prober) (label_replace(label_replace(probe_success{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "max by (cluster, instance, prober) (label_replace(label_replace(probe_success{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "instant": false,
               "interval": "",
               "intervalFactor": 2,
-              "legendFormat": "{{ prober }}",
+              "legendFormat": "{{cluster}} / {{prober}}",
               "refId": "A"
             }
           ],
@@ -1082,11 +1185,11 @@ spec:
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "avg by (instance, prober) (label_replace(label_replace(probe_http_duration_seconds{job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
+              "expr": "avg by (cluster, instance, prober) (label_replace(label_replace(probe_http_duration_seconds{cluster=~\"$cluster\", job=~\"$job\", instance=~\"$instance\"}, \"prober\", \"$1\", \"job\", \"(.*)\"), \"prober\", \"$1\", \"job\", \".*blackbox-(.*)-(?:http|tcp|icmp).*\"))",
               "instant": false,
               "interval": "",
               "intervalFactor": 2,
-              "legendFormat": "{{ prober }}",
+              "legendFormat": "{{cluster}} / {{prober}}",
               "refId": "A"
             }
           ],
@@ -1132,6 +1235,37 @@ spec:
             "type": "datasource"
           },
           {
+            "allowCustomValue": true,
+            "current": {
+              "selected": true,
+              "text": ["All"],
+              "value": ["$__all"]
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${DS_PROMETHEUS}"
+            },
+            "definition": "label_values(probe_success, cluster)",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Cluster",
+            "multi": true,
+            "name": "cluster",
+            "options": [],
+            "query": {
+              "qryType": 1,
+              "query": "label_values(probe_success, cluster)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 2,
+            "regex": "",
+            "regexApplyTo": "value",
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query",
+            "allValue": ".*"
+          },
+          {
             "allValue": ".*",
             "current": {
               "text": "All",
@@ -1141,7 +1275,7 @@ spec:
               "type": "prometheus",
               "uid": "${DS_PROMETHEUS}"
             },
-            "definition": "label_values(probe_success,job)",
+            "definition": "label_values(probe_success{cluster=~\"$cluster\"}, job)",
             "hide": 0,
             "includeAll": true,
             "label": "Prober",
@@ -1150,10 +1284,10 @@ spec:
             "options": [],
             "query": {
               "qryType": 1,
-              "query": "label_values(probe_success,job)",
+              "query": "label_values(probe_success{cluster=~\"$cluster\"}, job)",
               "refId": "PrometheusVariableQueryEditor-VariableQuery"
             },
-            "refresh": 1,
+            "refresh": 2,
             "regex": "/.*blackbox-([^-]+)-.*/",
             "regexApplyTo": "value",
             "skipUrlSync": false,
@@ -1170,7 +1304,7 @@ spec:
               "type": "prometheus",
               "uid": "${DS_PROMETHEUS}"
             },
-            "definition": "label_values(probe_success,job)",
+            "definition": "label_values(probe_success{cluster=~\"$cluster\"}, job)",
             "hide": 0,
             "includeAll": true,
             "label": "Job",
@@ -1179,10 +1313,10 @@ spec:
             "options": [],
             "query": {
               "qryType": 1,
-              "query": "label_values(probe_success,job)",
+              "query": "label_values(probe_success{cluster=~\"$cluster\"}, job)",
               "refId": "PrometheusVariableQueryEditor-VariableQuery"
             },
-            "refresh": 1,
+            "refresh": 2,
             "regex": "/^(.*blackbox-${prober}-.*)$/",
             "regexApplyTo": "value",
             "skipUrlSync": false,
@@ -1230,7 +1364,7 @@ spec:
               "type": "prometheus",
               "uid": "${DS_PROMETHEUS}"
             },
-            "definition": "query_result(probe_success{job=~\"$job\"} == $Filter or probe_success{job=~\"$job\"} * 0 == $Filter - 2)",
+            "definition": "query_result(probe_success{cluster=~\"$cluster\", job=~\"$job\"} == $Filter or probe_success{cluster=~\"$cluster\", job=~\"$job\"} * 0 == $Filter - 2)",
             "hide": 0,
             "includeAll": true,
             "label": "Instance",
@@ -1239,10 +1373,10 @@ spec:
             "options": [],
             "query": {
               "qryType": 1,
-              "query": "query_result(probe_success{job=~\"$job\"} == $Filter or probe_success{job=~\"$job\"} * 0 == $Filter - 2)",
+              "query": "query_result(probe_success{cluster=~\"$cluster\", job=~\"$job\"} == $Filter or probe_success{cluster=~\"$cluster\", job=~\"$job\"} * 0 == $Filter - 2)",
               "refId": "PrometheusVariableQueryEditor-VariableQuery"
             },
-            "refresh": 1,
+            "refresh": 2,
             "regex": "/instance=\"([^\"]+)\"/",
             "regexApplyTo": "value",
             "skipUrlSync": false,
@@ -1261,6 +1395,35 @@ spec:
       "uid": "NEzutrbMk",
       "id": null
     }
+---
+# Source: blackbox/charts/pocket-id-client/templates/pocket-id-oidc-client.yaml
+apiVersion: pocketid.internal/v1alpha1
+kind: PocketIDOIDCClient
+metadata:
+  name: blackbox
+  namespace: blackbox
+  labels:
+    app.kubernetes.io/name: blackbox
+    helm.sh/chart: pocket-id-client-1.2.0
+    app.kubernetes.io/instance: blackbox
+    app.kubernetes.io/part-of: blackbox
+    app.kubernetes.io/managed-by: Helm
+spec:
+  name: "Blackbox Exporter"
+  notes: "Machine-to-machine OIDC client for Prometheus Blackbox Exporter probing oauth2-proxy protected services."
+  pkceEnabled: false
+  skipConsent: true
+  apiAccess:
+    - apiRef:
+        name: oauth2-proxy
+        namespace: pocket-id-operator
+      clientAccess: true
+  clientID: 8e7d3c4a-9f1b-4c2e-8a5d-3b6e1f4a9c2d
+  clientSecretRef:
+    name: blackbox-oidc-secret
+    key: clientSecret
+  logo:
+    logoUrl: https://cdn.jsdelivr.net/gh/selfhst/icons/webp/prometheus.webp
 ---
 # Source: blackbox/templates/probe.yaml
 apiVersion: monitoring.coreos.com/v1
