@@ -29,25 +29,6 @@ metadata:
 kind: PersistentVolumeClaim
 apiVersion: v1
 metadata:
-  name: thanos-receive-data
-  labels:
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    helm.sh/chart: thanos-5.5.1
-  namespace: thanos
-spec:
-  accessModes:
-    - "ReadWriteOnce"
-  resources:
-    requests:
-      storage: "10Gi"
-  storageClassName: "ceph-block"
----
-# Source: thanos/charts/thanos/templates/common.yaml
-kind: PersistentVolumeClaim
-apiVersion: v1
-metadata:
   name: thanos-compact-data
   labels:
     app.kubernetes.io/instance: thanos
@@ -61,6 +42,25 @@ spec:
   resources:
     requests:
       storage: "250Gi"
+  storageClassName: "ceph-block"
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: thanos-receive-data
+  labels:
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.5.1
+  namespace: thanos
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "10Gi"
   storageClassName: "ceph-block"
 ---
 # Source: thanos/charts/thanos/templates/common.yaml
@@ -203,89 +203,6 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: thanos-query
-  labels:
-    app.kubernetes.io/controller: query
-    app.kubernetes.io/instance: thanos
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: thanos
-    helm.sh/chart: thanos-5.5.1
-  namespace: thanos
-spec:
-  revisionHistoryLimit: 3
-  replicas: 1
-  strategy:
-    type: RollingUpdate
-  selector:
-    matchLabels:
-      app.kubernetes.io/controller: query
-      app.kubernetes.io/instance: thanos
-      app.kubernetes.io/name: thanos
-  template:
-    metadata:
-      labels: 
-        app.kubernetes.io/controller: query
-        app.kubernetes.io/instance: thanos
-        app.kubernetes.io/name: thanos
-    spec: 
-      enableServiceLinks: false
-      serviceAccountName: thanos
-      automountServiceAccountToken: false
-      securityContext: 
-        fsGroup: 1001
-        runAsGroup: 1001
-        runAsNonRoot: true
-        runAsUser: 1001
-        seccompProfile:
-          type: RuntimeDefault
-      hostIPC: false
-      hostNetwork: false
-      hostPID: false
-      dnsPolicy: ClusterFirst
-      containers: 
-        - args:
-          - query
-          - --http-address=0.0.0.0:9090
-          - --grpc-address=0.0.0.0:10901
-          - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
-          - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
-          - --endpoint=dns+thanos-receive.thanos.svc.cluster.local:10901
-          - --query.replica-label=prometheus
-          - --query.auto-downsampling
-          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
-          livenessProbe:
-            httpGet:
-              path: /-/healthy
-              port: 9090
-          name: main
-          readinessProbe:
-            httpGet:
-              path: /-/ready
-              port: 9090
-          resources:
-            limits:
-              cpu: 1000m
-              memory: 2Gi
-            requests:
-              cpu: 5m
-              memory: 25Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          volumeMounts:
-          - mountPath: /tmp
-            name: tmp
-      volumes: 
-        - emptyDir: {}
-          name: tmp
----
-# Source: thanos/charts/thanos/templates/common.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
   name: thanos-query-frontend
   labels:
     app.kubernetes.io/controller: query-frontend
@@ -372,11 +289,11 @@ spec:
 ---
 # Source: thanos/charts/thanos/templates/common.yaml
 apiVersion: apps/v1
-kind: StatefulSet
+kind: Deployment
 metadata:
-  name: thanos-compact
+  name: thanos-query
   labels:
-    app.kubernetes.io/controller: compact
+    app.kubernetes.io/controller: query
     app.kubernetes.io/instance: thanos
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: thanos
@@ -384,20 +301,18 @@ metadata:
   namespace: thanos
 spec:
   revisionHistoryLimit: 3
-  replicas: 
-  podManagementPolicy: OrderedReady
-  updateStrategy:
+  replicas: 1
+  strategy:
     type: RollingUpdate
   selector:
     matchLabels:
-      app.kubernetes.io/controller: compact
+      app.kubernetes.io/controller: query
       app.kubernetes.io/instance: thanos
       app.kubernetes.io/name: thanos
-  serviceName: thanos
   template:
     metadata:
       labels: 
-        app.kubernetes.io/controller: compact
+        app.kubernetes.io/controller: query
         app.kubernetes.io/instance: thanos
         app.kubernetes.io/name: thanos
     spec: 
@@ -406,7 +321,6 @@ spec:
       automountServiceAccountToken: false
       securityContext: 
         fsGroup: 1001
-        fsGroupChangePolicy: OnRootMismatch
         runAsGroup: 1001
         runAsNonRoot: true
         runAsUser: 1001
@@ -418,17 +332,14 @@ spec:
       dnsPolicy: ClusterFirst
       containers: 
         - args:
-          - compact
+          - query
           - --http-address=0.0.0.0:9090
-          - --data-dir=/var/thanos/compact
-          - --objstore.config-file=/etc/thanos/thanos.yaml
-          - --retention.resolution-raw=15d
-          - --retention.resolution-5m=90d
-          - --retention.resolution-1h=0d
-          - --compact.concurrency=1
-          - --downsample.concurrency=1
-          - --wait
-          - --wait-interval=1h
+          - --grpc-address=0.0.0.0:10901
+          - --endpoint=dns+kube-prometheus-stack-thanos-discovery.kube-prometheus-stack.svc.cluster.local:10901
+          - --endpoint=dns+thanos-store.thanos.svc.cluster.local:10901
+          - --endpoint=dns+thanos-receive.thanos.svc.cluster.local:10901
+          - --query.replica-label=prometheus
+          - --query.auto-downsampling
           image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
           livenessProbe:
             httpGet:
@@ -442,10 +353,10 @@ spec:
           resources:
             limits:
               cpu: 1000m
-              memory: 4Gi
+              memory: 2Gi
             requests:
               cpu: 5m
-              memory: 35Mi
+              memory: 25Mi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -453,21 +364,9 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
           volumeMounts:
-          - mountPath: /var/thanos/compact
-            name: compact-data
-          - mountPath: /etc/thanos/thanos.yaml
-            name: objstore-config
-            readOnly: true
-            subPath: thanos.yaml
           - mountPath: /tmp
             name: tmp
       volumes: 
-        - name: compact-data
-          persistentVolumeClaim:
-            claimName: thanos-compact-data
-        - name: objstore-config
-          secret:
-            secretName: thanos-objstore
         - emptyDir: {}
           name: tmp
 ---
@@ -671,6 +570,107 @@ spec:
             secretName: thanos-objstore
         - emptyDir: {}
           name: store-cache
+        - emptyDir: {}
+          name: tmp
+---
+# Source: thanos/charts/thanos/templates/common.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-compact
+  labels:
+    app.kubernetes.io/controller: compact
+    app.kubernetes.io/instance: thanos
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: thanos
+    helm.sh/chart: thanos-5.5.1
+  namespace: thanos
+spec:
+  revisionHistoryLimit: 3
+  replicas: 
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: compact
+      app.kubernetes.io/instance: thanos
+      app.kubernetes.io/name: thanos
+  serviceName: thanos
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: compact
+        app.kubernetes.io/instance: thanos
+        app.kubernetes.io/name: thanos
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: thanos
+      automountServiceAccountToken: false
+      securityContext: 
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - compact
+          - --http-address=0.0.0.0:9090
+          - --data-dir=/var/thanos/compact
+          - --objstore.config-file=/etc/thanos/thanos.yaml
+          - --retention.resolution-raw=15d
+          - --retention.resolution-5m=90d
+          - --retention.resolution-1h=0d
+          - --compact.concurrency=1
+          - --downsample.concurrency=1
+          - --wait
+          - --wait-interval=1h
+          image: thanosio/thanos:v0.42.5@sha256:0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+          name: main
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+          resources:
+            limits:
+              cpu: 1000m
+              memory: 4Gi
+            requests:
+              cpu: 5m
+              memory: 35Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+          - mountPath: /var/thanos/compact
+            name: compact-data
+          - mountPath: /etc/thanos/thanos.yaml
+            name: objstore-config
+            readOnly: true
+            subPath: thanos.yaml
+          - mountPath: /tmp
+            name: tmp
+      volumes: 
+        - name: compact-data
+          persistentVolumeClaim:
+            claimName: thanos-compact-data
+        - name: objstore-config
+          secret:
+            secretName: thanos-objstore
         - emptyDir: {}
           name: tmp
 ---
@@ -2566,6 +2566,205 @@ spec:
             "w": 12,
             "x": 12,
             "y": 48
+          }
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 56
+          },
+          "id": 23,
+          "panels": [],
+          "title": "Remote Write & Multi-Cluster Ingestion",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 12,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 4,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "calcs": ["lastNotNull", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster) (scrape_samples_scraped)",
+              "instant": false,
+              "legendFormat": "{{cluster}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Scraped Samples / Scrape by Cluster",
+          "type": "timeseries",
+          "id": 24,
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 57
+          }
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 12,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 4,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "calcs": ["lastNotNull", "max"],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (code) (rate(http_requests_total{namespace=\"thanos\", handler=\"receive\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "legendFormat": "HTTP {{code}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Thanos Receive Remote-Write Rate by Status",
+          "type": "timeseries",
+          "id": 25,
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 57
           }
         }
       ],
