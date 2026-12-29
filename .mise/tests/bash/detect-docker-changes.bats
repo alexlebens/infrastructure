@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/detect-docker
+# Tests for .mise/tasks/ci/detect-docker
 
 setup() {
   load 'test_helper/common-setup'
@@ -16,7 +16,7 @@ setup() {
 }
 
 _run_detect() {
-  run "${MISE_TASKS_DIR}/gitea/detect-docker" --event-name push --event-before "${BASE_SHA}" "$@"
+  run "${MISE_TASKS_DIR}/ci/detect-docker" --event-name push --event-before "${BASE_SHA}" "$@"
 }
 
 @test "detect-docker-changes: all compose file name variants are recognised" {
@@ -71,7 +71,7 @@ _run_detect() {
 }
 
 @test "detect-docker-changes: workflow_dispatch discovers all compose directories" {
-  run "${MISE_TASKS_DIR}/gitea/detect-docker" --event-name workflow_dispatch
+  run "${MISE_TASKS_DIR}/ci/detect-docker" --event-name workflow_dispatch
   assert_success
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value matrix)" '["hosts/ps01/app-a","hosts/ps01/app-b","hosts/ps02/app-c","hosts/ps02/app-d"]'
@@ -79,14 +79,14 @@ _run_detect() {
 }
 
 @test "detect-docker-changes: --all discovers all compose directories" {
-  run "${MISE_TASKS_DIR}/gitea/detect-docker" --all
+  run "${MISE_TASKS_DIR}/ci/detect-docker" --all
   assert_success
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value matrix)" '["hosts/ps01/app-a","hosts/ps01/app-b","hosts/ps02/app-c","hosts/ps02/app-d"]'
 }
 
 @test "detect-docker-changes: unknown argument fails" {
-  run "${MISE_TASKS_DIR}/gitea/detect-docker" --nope
+  run "${MISE_TASKS_DIR}/ci/detect-docker" --nope
   assert_failure
   assert_output --partial "Unknown argument"
 }

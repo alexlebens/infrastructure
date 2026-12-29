@@ -10,9 +10,9 @@
 #   DIFF_TARGET  — git diff range or ref to diff against
 
 resolve_diff_target() {
-  if [ "${EVENT_NAME}" = "pull_request" ]; then
+  if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_request_event" ]; then
     echo ""
-    echo ">> Checking for changes in a pull request ..."
+    echo ">> Checking for changes in a merge/pull request ..."
     # If the PR was automerged before this step runs, origin/main might already
     # include our changes, causing the standard diff to be empty.
     if [ -n "$(git diff --name-only "${BASE_BRANCH}...HEAD" 2>/dev/null || true)" ]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/detect-manifest-mode
+# Tests for .mise/tasks/ci/detect-manifest-mode
 
 setup() {
   load 'test_helper/common-setup'
@@ -30,7 +30,7 @@ _init_manifest_clone() {
 }
 
 @test "detect-manifest-mode: schedule renders everything" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name schedule
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name schedule
   assert_success
   assert_equal "$(_output_value render-all)" "true"
   assert_equal "$(_output_value is-automerge)" "false"
@@ -41,14 +41,14 @@ _init_manifest_clone() {
 }
 
 @test "detect-manifest-mode: workflow_dispatch renders everything" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name workflow_dispatch
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name workflow_dispatch
   assert_success
   assert_equal "$(_output_value render-all)" "true"
   assert_equal "$(_output_value ntfy-title)" "Manifests Rendered (workflow_dispatch)"
 }
 
 @test "detect-manifest-mode: merged PR renders only the last commit" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name pull_request \
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name pull_request \
     --pr-title "feat(grafana): bump" --pr-number 42 --is-automerge false
   assert_success
   assert_output --partial "Mode: PR Merged (Standard)"
@@ -62,7 +62,7 @@ _init_manifest_clone() {
 }
 
 @test "detect-manifest-mode: automerge PR uses a dedicated per-PR branch" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name pull_request \
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name pull_request \
     --pr-title "chore(deps): update" --pr-number 77 --is-automerge true
   assert_success
   assert_output --partial "Mode: PR Merged (Automerge)"
@@ -71,7 +71,7 @@ _init_manifest_clone() {
 }
 
 @test "detect-manifest-mode: is-automerge is ignored for non-PR events" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name schedule --is-automerge true --pr-number 5
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name schedule --is-automerge true --pr-number 5
   assert_success
   assert_equal "$(_output_value is-automerge)" "false"
   assert_equal "$(_output_value branch-name)" "auto/update-manifests"
@@ -80,14 +80,14 @@ _init_manifest_clone() {
 @test "detect-manifest-mode: reads configuration from environment variables" {
   EVENT_NAME=pull_request PR_TITLE="env title" PR_NUMBER=9 IS_AUTOMERGE=true \
     BRANCH_NAME_BASE="custom/base" \
-    run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode"
+    run "${MISE_TASKS_DIR}/ci/detect-manifest-mode"
   assert_success
   assert_equal "$(_output_value branch-name)" "custom/base-automerge-9"
   assert_equal "$(_output_value pr-title)" "env title"
 }
 
 @test "detect-manifest-mode: missing manifest dir warns but still emits outputs" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name schedule --manifest-dir nope
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name schedule --manifest-dir nope
   assert_success
   assert_output --partial "Warning: Manifest directory 'nope' not found"
   assert_equal "$(_output_value branch-name)" "auto/update-manifests"
@@ -96,7 +96,7 @@ _init_manifest_clone() {
 @test "detect-manifest-mode: creates new branch when it does not exist on origin" {
   _init_manifest_clone
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name schedule
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name schedule
   assert_success
   assert_output --partial "does not exist, creating"
   run git -C infrastructure-manifests rev-parse --abbrev-ref HEAD
@@ -108,7 +108,7 @@ _init_manifest_clone() {
 @test "detect-manifest-mode: checks out and rebases existing remote branch" {
   _init_manifest_clone with-existing-branch
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name schedule
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name schedule
   assert_success
   assert_output --partial "exists, pulling changes"
   run git -C infrastructure-manifests rev-parse --abbrev-ref HEAD
@@ -120,7 +120,7 @@ _init_manifest_clone() {
 @test "detect-manifest-mode: automerge creates per-PR branch in manifest clone" {
   _init_manifest_clone with-existing-branch
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --event-name pull_request --pr-number 12 --is-automerge true
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --event-name pull_request --pr-number 12 --is-automerge true
   assert_success
   run git -C infrastructure-manifests rev-parse --abbrev-ref HEAD
   assert_output "auto/update-manifests-automerge-12"
@@ -130,7 +130,7 @@ _init_manifest_clone() {
 }
 
 @test "detect-manifest-mode: unknown argument fails" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --nope
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --nope
   assert_failure
   assert_output --partial "Unknown argument"
 }

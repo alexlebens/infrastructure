@@ -72,58 +72,70 @@ setup() {
   assert_output --partial "Usage: mise run host:update-periphery"
 }
 
-@test "gitea:argocd-diff: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/argocd-diff" --help
+@test "ci:argocd-diff: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/argocd-diff" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:argocd-diff"
+  assert_output --partial "Usage: mise run ci:argocd-diff"
 }
 
-@test "gitea:detect-docker: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-docker" --help
+@test "ci:detect-docker: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/detect-docker" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:detect-docker"
+  assert_output --partial "Usage: mise run ci:detect-docker"
 }
 
-@test "gitea:detect-helm: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --help
+@test "ci:detect-helm: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:detect-helm"
+  assert_output --partial "Usage: mise run ci:detect-helm"
 }
 
-@test "gitea:detect-manifest-mode: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifest-mode" --help
+@test "ci:detect-manifest-mode: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/detect-manifest-mode" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:detect-manifest-mode"
+  assert_output --partial "Usage: mise run ci:detect-manifest-mode"
 }
 
-@test "gitea:detect-manifests: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --help
+@test "ci:detect-manifests: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:detect-manifests"
+  assert_output --partial "Usage: mise run ci:detect-manifests"
 }
 
-@test "gitea:detect-periphery: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-periphery" --help
+@test "ci:detect-periphery: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/detect-periphery" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:detect-periphery"
+  assert_output --partial "Usage: mise run ci:detect-periphery"
 }
 
-@test "gitea:harbor-warm: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/harbor-warm" --help
+@test "ci:harbor-warm: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/harbor-warm" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:harbor-warm"
+  assert_output --partial "Usage: mise run ci:harbor-warm"
 }
 
-@test "gitea:prepare-manifest-pr: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --help
+@test "ci:prepare-manifest-pr: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:prepare-manifest-pr"
+  assert_output --partial "Usage: mise run ci:prepare-manifest-pr"
 }
 
-@test "gitea:release-models: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/release-models" --help
+@test "ci:release-models: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/release-models" --help
   assert_success
-  assert_output --partial "Usage: mise run gitea:release-models"
+  assert_output --partial "Usage: mise run ci:release-models"
+}
+
+@test "ci:ssh-cert: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/ssh-cert" --help
+  assert_success
+  assert_output --partial "Usage: SSH_USER=<user> mise run ci:ssh-cert"
+}
+
+@test "ci:test-chart: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/test-chart" --help
+  assert_success
+  assert_output --partial "Usage: mise run ci:test-chart"
 }
 
 @test "kube:kargo-pending: --help prints usage" {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Gitea Stale Branch Pruner.
+"""GitLab Stale Branch Pruner.
 
 Deletes stale remote branches matching configured prefixes (e.g. ``auto/``, ``tmp/``)
-when they have no open pull request and their last commit is older than a
+when they have no open merge request and their last commit is older than a
 configured threshold.
 """
 
@@ -28,13 +28,13 @@ def api_request(
     path: str,
     timeout: int = 30,
 ) -> tuple[int, Any]:
-    """Send an authenticated request to the Gitea REST API."""
-    url = f"{base_url.rstrip('/')}/api/v1{path}"
+    """Send an authenticated request to the GitLab REST API v4."""
+    url = f"{base_url.rstrip('/')}/api/v4{path}"
     req = urllib.request.Request(
         url,
         method=method,
         headers={
-            "Authorization": f"token {token}",
+            "PRIVATE-TOKEN": token,
             "Accept": "application/json",
         },
     )
@@ -53,18 +53,20 @@ def paginate(
     path_prefix: str,
     request_fn: Any = api_request,
 ) -> list[dict[str, Any]]:
-    """Fetch all pages for a paginated Gitea API list endpoint."""
+    """Fetch all pages for a paginated GitLab API list endpoint."""
     items: list[dict[str, Any]] = []
     page = 1
     while True:
         sep = "&" if "?" in path_prefix else "?"
-        status, data = request_fn(base_url, token, "GET", f"{path_prefix}{sep}limit=50&page={page}")
+        status, data = request_fn(
+            base_url, token, "GET", f"{path_prefix}{sep}per_page=100&page={page}"
+        )
         if status != 200 or not isinstance(data, list):
             raise RuntimeError(f"GET {path_prefix} page {page} failed ({status}): {data}")
         if not data:
             break
         items.extend(data)
-        if len(data) < 50:
+        if len(data) < 100:
             break
         page += 1
     return items
@@ -73,35 +75,42 @@ def paginate(
 def prune_branches(
     base_url: str,
     token: str,
-    repo: str,
+    project: str,
     stale_days: int = 7,
     dry_run: bool = False,
     prefixes: tuple[str, ...] = ("auto/", "tmp/"),
     now: datetime.datetime | None = None,
     request_fn: Any = api_request,
 ) -> dict[str, int]:
-    """Prune stale branches without open PRs and return summary counts."""
+    """Prune stale branches without open MRs and return summary counts."""
     current_time = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = current_time - datetime.timedelta(days=stale_days)
+    encoded_project = urllib.parse.quote(str(project), safe="")
     print(
-        f"Scanning {repo} for branches matching {prefixes} older than {stale_days}d "
+        f"Scanning {project} for branches matching {prefixes} older than {stale_days}d "
         f"(cutoff: {cutoff.isoformat()}, dry_run={dry_run})"
     )
 
-    open_prs = paginate(base_url, token, f"/repos/{repo}/pulls?state=open", request_fn=request_fn)
-    open_heads = {
-        pr["head"]["ref"]
-        for pr in open_prs
-        if isinstance(pr.get("head"), dict) and pr["head"].get("ref")
-    }
-    print(f"Found {len(open_heads)} open PR head branch(es) to preserve.")
+    open_mrs = paginate(
+        base_url,
+        token,
+        f"/projects/{encoded_project}/merge_requests?state=opened",
+        request_fn=request_fn,
+    )
+    open_heads = {mr["source_branch"] for mr in open_mrs if mr.get("source_branch")}
+    print(f"Found {len(open_heads)} open MR source branch(es) to preserve.")
 
-    branches = paginate(base_url, token, f"/repos/{repo}/branches", request_fn=request_fn)
+    branches = paginate(
+        base_url,
+        token,
+        f"/projects/{encoded_project}/repository/branches",
+        request_fn=request_fn,
+    )
     print(f"Found {len(branches)} total branch(es).")
 
     deleted = 0
     would_delete = 0
-    skipped_open_pr = 0
+    skipped_open_mr = 0
     failed = 0
 
     for branch in branches:
@@ -111,10 +120,11 @@ def prune_branches(
         if prefixes and not name.startswith(prefixes):
             continue
         if name in open_heads:
-            skipped_open_pr += 1
+            skipped_open_mr += 1
             continue
 
-        ts_raw = (branch.get("commit") or {}).get("timestamp", "")
+        commit = branch.get("commit") or {}
+        ts_raw = commit.get("committed_date") or commit.get("authored_date") or ""
         if not ts_raw:
             print(f"Skipping {name}: missing commit timestamp")
             continue
@@ -129,7 +139,10 @@ def prune_branches(
 
         encoded_name = urllib.parse.quote(name, safe="")
         status, resp = request_fn(
-            base_url, token, "DELETE", f"/repos/{repo}/branches/{encoded_name}"
+            base_url,
+            token,
+            "DELETE",
+            f"/projects/{encoded_project}/repository/branches/{encoded_name}",
         )
         if status in (200, 204):
             print(f"Deleted {name} (last commit: {ts.isoformat()})")
@@ -140,13 +153,13 @@ def prune_branches(
 
     summary = {
         "total": len(branches),
-        "skipped_open_pr": skipped_open_pr,
+        "skipped_open_mr": skipped_open_mr,
         "deleted": deleted,
         "would_delete": would_delete,
         "failed": failed,
     }
     print(
-        f"Summary: total={summary['total']}, skipped_open_pr={summary['skipped_open_pr']}, "
+        f"Summary: total={summary['total']}, skipped_open_mr={summary['skipped_open_mr']}, "
         f"deleted={summary['deleted']}, would_delete={summary['would_delete']}, "
         f"failed={summary['failed']}"
     )
@@ -156,22 +169,28 @@ def prune_branches(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments with environment variable fallbacks."""
     parser = argparse.ArgumentParser(
-        description="Prune stale Gitea branches without open pull requests."
+        description="Prune stale GitLab branches without open merge requests."
     )
     parser.add_argument(
         "--token",
-        default=os.environ.get("GITEA_TOKEN", ""),
-        help="Gitea API token (default: GITEA_TOKEN)",
+        default=os.environ.get("GITLAB_TOKEN", ""),
+        help="GitLab API token (default: GITLAB_TOKEN)",
     )
     parser.add_argument(
         "--url",
-        default=os.environ.get("GITEA_URL", ""),
-        help="Gitea server URL (default: GITEA_URL)",
+        default=os.environ.get(
+            "GITLAB_URL",
+            os.environ.get("CI_SERVER_URL", "https://gitlab.alexlebens.dev"),
+        ),
+        help="GitLab server URL (default: GITLAB_URL / CI_SERVER_URL)",
     )
     parser.add_argument(
-        "--repo",
-        default=os.environ.get("REPOSITORY", ""),
-        help="Repository in owner/name format (default: REPOSITORY)",
+        "--project-id",
+        default=os.environ.get(
+            "PROJECT_ID",
+            os.environ.get("CI_PROJECT_ID", os.environ.get("CI_PROJECT_PATH", "")),
+        ),
+        help="GitLab project ID or path (default: CI_PROJECT_ID)",
     )
     parser.add_argument(
         "--stale-days",
@@ -197,20 +216,20 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = parse_args(argv)
     if not args.token:
-        print("ERROR: GITEA_TOKEN / --token is required", file=sys.stderr)
+        print("ERROR: GITLAB_TOKEN / --token is required", file=sys.stderr)
         return 1
     if not args.url:
-        print("ERROR: GITEA_URL / --url is required", file=sys.stderr)
+        print("ERROR: GITLAB_URL / --url is required", file=sys.stderr)
         return 1
-    if not args.repo:
-        print("ERROR: REPOSITORY / --repo is required", file=sys.stderr)
+    if not args.project_id:
+        print("ERROR: PROJECT_ID / CI_PROJECT_ID / --project-id is required", file=sys.stderr)
         return 1
 
     prefixes = tuple(p.strip() for p in args.prefixes.split(",") if p.strip())
     summary = prune_branches(
         base_url=args.url,
         token=args.token,
-        repo=args.repo,
+        project=args.project_id,
         stale_days=args.stale_days,
         dry_run=args.dry_run,
         prefixes=prefixes,

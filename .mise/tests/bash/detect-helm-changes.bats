@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/detect-helm
+# Tests for .mise/tasks/ci/detect-helm
 
 setup() {
   load 'test_helper/common-setup'
@@ -18,7 +18,7 @@ setup() {
 }
 
 _run_detect() {
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --event-name push --event-before "${BASE_SHA}" "$@"
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --event-name push --event-before "${BASE_SHA}" "$@"
 }
 
 @test "detect-helm-changes: single chart change produces matrix and no scripts" {
@@ -94,7 +94,7 @@ _run_detect() {
   _fixture_write "clusters/cl01tl/helm/beta/values.yaml" "b: 2"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --event-name pull_request --base-branch main
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --event-name pull_request --base-branch main
   assert_success
   assert_equal "$(_output_value matrix)" '["beta"]'
   assert_equal "$(_output_value script-matrix)" '["beta"]'
@@ -111,13 +111,13 @@ _run_detect() {
 }
 
 @test "detect-helm-changes: unknown argument fails" {
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --bogus
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --bogus
   assert_failure
   assert_output --partial "Unknown argument: --bogus"
 }
 
 @test "detect-helm-changes: --help prints usage" {
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --help
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --help
   assert_success
   assert_output --partial "Usage:"
 }
@@ -136,7 +136,7 @@ _run_detect() {
   jq -n --arg a "${alpha_tree}:chash1" --arg b "${beta_tree}:shash1" \
     '{charts: {alpha: $a}, scripts: {beta: $b}}' > "${state_file}"
 
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" \
+  run "${MISE_TASKS_DIR}/ci/detect-helm" \
     --event-name pull_request \
     --base-branch main \
     --state-file "${state_file}" \
@@ -162,7 +162,7 @@ _run_detect() {
 
   jq -n --arg a "${alpha_tree}:chash1" '{charts: {alpha: $a}, scripts: {}}' > "${state_file}"
 
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" \
+  run "${MISE_TASKS_DIR}/ci/detect-helm" \
     --event-name pull_request \
     --base-branch main \
     --state-file "${state_file}" \
@@ -200,7 +200,7 @@ _run_detect() {
 
   jq -n --arg a "${cl01_tree}:chash1" '{charts: {"cl01tl/alpha": $a}, scripts: {}}' > "${state_file}"
 
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" \
+  run "${MISE_TASKS_DIR}/ci/detect-helm" \
     --all-clusters \
     --event-name pull_request \
     --base-branch main \

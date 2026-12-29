@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/detect-periphery
+# Tests for .mise/tasks/ci/detect-periphery
 #
 # Uses an isolated fixture repository so results do not depend on which hosts
 # currently exist in the real repository.
@@ -20,7 +20,7 @@ setup() {
 }
 
 _run_detect() {
-  run "${MISE_TASKS_DIR}/gitea/detect-periphery" --event-name push --event-before "${BASE_SHA}" "$@"
+  run "${MISE_TASKS_DIR}/ci/detect-periphery" --event-name push --event-before "${BASE_SHA}" "$@"
 }
 
 @test "detect-periphery-changes: komodo-periphery compose change enables only that host" {
@@ -96,7 +96,7 @@ _run_detect() {
 }
 
 @test "detect-periphery-changes: workflow change enables systemd and all compose hosts" {
-  _fixture_write ".gitea/workflows/update-komodo-periphery.yaml" "name: x"
+  _fixture_write ".gitlab-ci.yml" "name: x"
   _fixture_commit
 
   _run_detect
@@ -135,7 +135,7 @@ _run_detect() {
 }
 
 @test "detect-periphery-changes: unknown argument fails" {
-  run "${MISE_TASKS_DIR}/gitea/detect-periphery" --nope
+  run "${MISE_TASKS_DIR}/ci/detect-periphery" --nope
   assert_failure
   assert_output --partial "Unknown argument"
 }
