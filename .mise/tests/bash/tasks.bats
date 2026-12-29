@@ -129,7 +129,7 @@ setup() {
 @test "ci:ssh-cert: --help prints usage" {
   run "${MISE_TASKS_DIR}/ci/ssh-cert" --help
   assert_success
-  assert_output --partial "Usage: mise run ci:ssh-cert"
+  assert_output --partial "Usage: SSH_USER=<user> mise run ci:ssh-cert"
 }
 
 @test "ci:test-chart: --help prints usage" {

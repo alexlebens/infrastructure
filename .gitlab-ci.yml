@@ -13,8 +13,10 @@ workflow:
     - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
 
 variables:
+  FF_USE_FASTZIP: "true"
+  CACHE_COMPRESSION_LEVEL: "fastest"
   MISE_DATA_DIR: "$CI_PROJECT_DIR/.cache/mise"
-  MISE_CACHE_DIR: "$CI_PROJECT_DIR/.cache/mise-cache"
+  MISE_CACHE_DIR: "/tmp/mise-cache"
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.cache/uv"
   SCHEMA_DIR: "$CI_PROJECT_DIR/.cache/schemas"
   TF_PLUGIN_CACHE_DIR: "$CI_PROJECT_DIR/.cache/tofu-plugins"
@@ -40,7 +42,7 @@ stages:
       - mise.toml
   paths:
     - .cache/mise
-    - .cache/mise-cache
+  policy: pull
 
 .uv-cache: &uv-cache
   key:
@@ -49,11 +51,13 @@ stages:
   paths:
     - .cache/uv
     - .venv
+  policy: pull
 
 .tofu-plugin-cache: &tofu-plugin-cache
   key: "tofu-plugins"
   paths:
     - .cache/tofu-plugins
+  policy: pull
 
 .tofu-auth: &tofu-auth
   id_tokens:
@@ -121,6 +125,29 @@ stages:
 # ==============================================================================
 # Stage: detect
 # ==============================================================================
+
+warm-cache:
+  stage: detect
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "mise.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes:
+        - "mise.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $WARM_CACHE == "true"'
+  cache:
+    - <<: *mise-cache
+      policy: pull-push
+    - <<: *uv-cache
+      policy: pull-push
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
 
 detect-helm:
   stage: detect

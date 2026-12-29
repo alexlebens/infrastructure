@@ -6,6 +6,7 @@ setup() {
   _common_setup
 
   export TRIVY_LOG="${BATS_TEST_TMPDIR}/trivy.log"
+  unset GITLAB_TOKEN CI_MERGE_REQUEST_IID MR_IID
 
   _stub jq '
 cat <<EOF
