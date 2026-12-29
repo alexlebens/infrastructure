@@ -213,6 +213,19 @@ metadata:
     release: "gitlab"
     heritage: "Helm"
 ---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitlab-valkey-renovate
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+---
 # Source: gitlab/charts/valkey/charts/valkey/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -2070,6 +2083,153 @@ data:
       exit ${prune_res}
     fi
 ---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-valkey-renovate-config
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+data:
+  valkey.conf: |
+    maxmemory 1gb
+    maxmemory-policy volatile-lru
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/init_config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-valkey-renovate-init-scripts
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+data:
+
+  init.sh: |-
+    #!/bin/sh
+    set -eu
+
+    # Default config paths
+    # The config lives on a memory backed emptyDir, not on the data volume: it
+    # carries the replication credentials in plain text, and CONFIG REWRITE puts
+    # them back on every failover even if this script never wrote them, so the
+    # file itself has to stay off persistent storage.
+    VALKEY_CONFIG=${VALKEY_CONFIG_PATH:-/valkey-conf/valkey.conf}
+    # The config is assembled in a temporary file and moved into place at the
+    # very end, so that an interrupted run can never leave a half written config
+    # behind. The restart logic below reads the previous config to decide the
+    # replication role, and a truncated file would make it read the wrong one.
+    VALKEY_CONFIG_TMP="${VALKEY_CONFIG}.tmp"
+
+    LOGFILE="/data/init.log"
+    DATA_DIR="$(dirname "$VALKEY_CONFIG")"
+
+    # Logging function (outputs to stderr and file)
+    log() {
+      echo "$(date) $1" | tee -a "$LOGFILE" >&2
+    }
+
+    # Clean old log if requested
+    if [ "${KEEP_OLD_LOGS:-false}" != "true" ]; then
+      rm -f "$LOGFILE"
+    fi
+
+    if [ -f "$LOGFILE" ]; then
+      log "Detected restart of this instance ($HOSTNAME)"
+    fi
+
+    log "Creating configuration in $DATA_DIR..."
+    mkdir -p "$DATA_DIR"
+    rm -f "$VALKEY_CONFIG_TMP"
+
+
+    # Base valkey.conf
+    log "Generating base valkey.conf"
+    {
+      echo "port 6379"
+      echo "protected-mode no"
+      echo "bind * -::*"
+      echo "dir /data"
+      echo "loglevel notice"
+    } >>"$VALKEY_CONFIG_TMP"
+    # Replica mode configuration
+    log "Configuring replication mode"
+
+    # Prints this pod's StatefulSet ordinal. It comes from the
+    # apps.kubernetes.io/pod-index label (POD_INDEX), which Kubernetes only
+    # sets from 1.28; before that the variable is empty. Assuming 0 would make
+    # every pod take itself for pod-0, the master, so fall back to the pod
+    # name (POD_NAME, from metadata.name), which for a StatefulSet pod ends in
+    # the ordinal, and fail when neither gives a number.
+    pod_index() {
+      index="${POD_INDEX:-}"
+      if [ -z "$index" ]; then
+        pod_name="${POD_NAME:-}"
+        index="${pod_name##*-}"
+      fi
+      case "$index" in
+        ""|*[!0-9]*)
+          echo "$(date) ERROR: cannot tell this pod's StatefulSet ordinal from the pod-index label ('${POD_INDEX:-}') or the pod name ('${POD_NAME:-}')" >&2
+          return 1
+          ;;
+      esac
+      printf '%s\n' "$index"
+    }
+
+    POD_INDEX=$(pod_index) || exit 1
+    MASTER_HOST="gitlab-valkey-renovate-0.gitlab-valkey-renovate-headless.gitlab.svc.cluster.local"
+    MASTER_PORT="6379"
+
+    # Every pod announces a stable hostname so that peers (and Sentinel) address
+    # it by DNS name instead of a pod IP that changes on every reschedule.
+    {
+      echo ""
+      echo "# Replication announce configuration"
+      echo "replica-announce-ip gitlab-valkey-renovate-$POD_INDEX.gitlab-valkey-renovate-headless.gitlab.svc.cluster.local"
+      echo "replica-announce-port 6379"
+    } >>"$VALKEY_CONFIG_TMP"
+
+    # Determine the replication target for this pod.
+    REPLICATION_TARGET=""
+    if [ "$POD_INDEX" = "0" ]; then
+      log "This pod (index $POD_INDEX) is configured as MASTER"
+    else
+      log "This pod (index $POD_INDEX) is configured as REPLICA of $MASTER_HOST:$MASTER_PORT"
+      REPLICATION_TARGET="replicaof $MASTER_HOST $MASTER_PORT"
+    fi
+
+    if [ -n "$REPLICATION_TARGET" ]; then
+      {
+        echo ""
+        echo "# Replica Configuration"
+        echo "$REPLICATION_TARGET"
+      } >>"$VALKEY_CONFIG_TMP"
+    fi
+    CONFIGURE_REPLICA_SETTINGS=false
+    if [ -n "$REPLICATION_TARGET" ]; then
+      CONFIGURE_REPLICA_SETTINGS=true
+    fi
+
+    if [ "$CONFIGURE_REPLICA_SETTINGS" = "true" ]; then
+      log "Configuring replica settings"
+    fi
+
+    # Append extra configs if present
+    if [ -f /usr/local/etc/valkey/valkey.conf ]; then
+      log "Appending /usr/local/etc/valkey/valkey.conf"
+      cat /usr/local/etc/valkey/valkey.conf >>"$VALKEY_CONFIG_TMP"
+    fi
+
+    # Publish the finished config atomically.
+    mv "$VALKEY_CONFIG_TMP" "$VALKEY_CONFIG"
+---
 # Source: gitlab/charts/valkey/charts/valkey/templates/haproxy-configmap.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -3415,6 +3575,103 @@ spec:
     release: gitlab
     
     gitlab.com/webservice-name: default
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/metrics-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-valkey-renovate-metrics
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/part-of: valkey
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/service-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-valkey-renovate-headless
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: headless
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/service-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-valkey-renovate-read
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: read
+spec:
+  type: ClusterIP
+  ports:
+    - name: tcp
+      port: 6379
+      targetPort: tcp
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-valkey-renovate
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: primary
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    statefulset.kubernetes.io/pod-name: gitlab-valkey-renovate-0
 ---
 # Source: gitlab/charts/valkey/charts/valkey/templates/haproxy-service.yaml
 apiVersion: v1
@@ -6180,6 +6437,209 @@ spec:
             storage: "50Gi"
         storageClassName: "ceph-block"
         selector:
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gitlab-valkey-renovate
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: gitlab-valkey-renovate-headless
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey-renovate
+      app.kubernetes.io/instance: gitlab
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: valkey-data
+    spec:
+      accessModes: 
+        - ReadWriteOnce
+      storageClassName: "local-storage"
+      resources:
+        requests:
+          storage: "1Gi"
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey-renovate
+        app.kubernetes.io/instance: gitlab
+        app.kubernetes.io/component: valkey
+      annotations:
+        checksum/initconfig: "6b8feb7a2766b9478cb3fdd05fca6b0e"
+        checksum/config: "a63f9f7992c98556555f0dd55e5d3ca0"
+    spec:
+      
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      serviceAccountName: gitlab-valkey-renovate
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: docker.io/valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          command: [ "/scripts/init.sh" ]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            # Where the ordinal comes from when the pod-index label is missing
+            # (Kubernetes < 1.28); unlike HOSTNAME, always set and never an FQDN
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+            - name: scripts
+              mountPath: /scripts
+            - name: valkey-config
+              mountPath: /usr/local/etc/valkey/valkey.conf
+              subPath: valkey.conf
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
+          imagePullPolicy: IfNotPresent
+          command: [ "valkey-server" ]
+          args: [ "/valkey-conf/valkey.conf" ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: tcp
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            failureThreshold: 3
+            periodSeconds: 15
+            tcpSocket:
+              port: 6379
+            timeoutSeconds: 3
+          readinessProbe:
+            failureThreshold: 3
+            periodSeconds: 10
+            tcpSocket:
+              port: 6379
+            timeoutSeconds: 3
+          startupProbe:
+            failureThreshold: 6
+            periodSeconds: 10
+            tcpSocket:
+              port: 6379
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 15m
+              memory: 75Mi
+          volumeMounts:
+            - name: valkey-data
+              mountPath: /data
+            - name: valkey-conf
+              mountPath: /valkey-conf
+        - name: metrics
+          image: ghcr.io/oliver006/redis_exporter:v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 65534
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: metrics
+              containerPort: 9121
+          startupProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+          resources:
+            requests:
+              cpu: 1m
+              memory: 10M
+          env:
+            - name: REDIS_ALIAS
+              value: gitlab-valkey-renovate
+            - name: REDIS_ADDR
+              value: "redis://localhost:6379"
+      volumes:
+        # Holds valkey.conf and users.acl, which init.sh generates there. Memory
+        # backed because valkey.conf carries credentials in plain text, and with
+        # replication CONFIG REWRITE rewrites them into it whenever Sentinel
+        # changes the topology.
+        - name: valkey-conf
+          emptyDir:
+            medium: Memory
+        - name: scripts
+          configMap:
+            name: gitlab-valkey-renovate-init-scripts
+            defaultMode: 0555
+        - name: valkey-config
+          configMap:
+            name: gitlab-valkey-renovate-config
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - effect: PreferNoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
 ---
 # Source: gitlab/charts/valkey/charts/valkey/templates/sentinel-statefulset.yaml
 apiVersion: apps/v1
@@ -15784,6 +16244,66 @@ spec:
             namespace: gitlab
             cnpg_cluster: gitlab-postgres-cluster
 ---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/prometheusrules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gitlab-valkey-renovate
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+spec:
+  groups:
+    - name: gitlab-valkey-renovate
+      rules: 
+        - alert: ValkeyDown
+          annotations:
+            description: Valkey instance {{ $labels.instance }} is down.
+            summary: Valkey instance {{ $labels.instance }} down
+          expr: |
+            redis_up{service="gitlab-valkey-renovate-metrics"} == 0
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyMemoryHigh
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} is using {{ $value }}% of its available memory.
+            summary: Valkey instance {{ $labels.instance }} is using too much memory
+          expr: |
+            redis_memory_used_bytes{service="gitlab-valkey-renovate-metrics"} * 100
+            /
+            redis_memory_max_bytes{service="gitlab-valkey-renovate-metrics"}
+            > 90 <= 100
+          for: 2m
+          labels:
+            severity: error
+        - alert: ValkeyKeyEviction
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} has evicted {{ $value }} keys in the last 5 minutes.
+            summary: Valkey instance {{ $labels.instance }} has evicted keys
+          expr: |
+            increase(redis_evicted_keys_total{service="gitlab-valkey-renovate-metrics"}[5m]) > 0
+          for: 1s
+          labels:
+            severity: error
+        - alert: ValkeyBgSaveFailed
+          annotations:
+            description: |
+              Valkey instance {{ $labels.instance }} failed to write its RDB file to disk.
+              This usually indicates storage exhaustion or permission issues, and causes Valkey to stop accepting writes.
+            summary: Valkey instance {{ $labels.instance }} background save failed
+          expr: |
+            redis_rdb_last_bgsave_status{service="gitlab-valkey-renovate-metrics"} == 0
+          for: 5m
+          labels:
+            severity: critical
+---
 # Source: gitlab/charts/valkey/charts/valkey/templates/prometheusrules.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -16041,6 +16561,32 @@ spec:
   endpoints:
     - port: http-metrics-ws
       path: /metrics
+---
+# Source: gitlab/charts/valkey-renovate/charts/valkey/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gitlab-valkey-renovate
+  labels:
+    helm.sh/chart: valkey-1.1.1
+    app.kubernetes.io/name: valkey-renovate
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/version: "9.2.2"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: valkey
+    app.kubernetes.io/component: service-monitor
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  namespaceSelector:
+    matchNames:
+      - gitlab
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey-renovate
+      app.kubernetes.io/instance: gitlab
+      app.kubernetes.io/component: metrics
 ---
 # Source: gitlab/charts/valkey/charts/valkey/templates/servicemonitor.yaml
 apiVersion: monitoring.coreos.com/v1
