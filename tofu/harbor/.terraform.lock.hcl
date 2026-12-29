@@ -31,6 +31,7 @@ provider "registry.opentofu.org/goharbor/harbor" {
     "zh:caaac660b6eb7069d826f9650af94aa153760040fbe8a439d2762697cbebc0f4",
     "zh:e07123f6f89e50842bffe6fa8fcc5f5eeab92ee2b02c7b463ed59213ed5b410e",
     "zh:ebcc236a0e02670c710c2e5563f32440b2edb28141682f877b865788c06a40d0",
+    "zh:f569b65999264a9416862bca5cd2a6177d94ccb0424f3a4ef424428912b9cb3c",
   ]
 }
 
