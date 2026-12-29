@@ -67,6 +67,16 @@ stages:
     TF_HTTP_USERNAME: "gitlab-ci-token"
     TF_HTTP_PASSWORD: "${CI_JOB_TOKEN}"
 
+.skip-if-stale-main: &skip-if-stale-main
+  - |
+    if [ "${CI_PIPELINE_SOURCE}" = "push" ] && [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH}" ] && command -v git >/dev/null 2>&1; then
+      git fetch origin "${CI_DEFAULT_BRANCH}" --depth=1
+      if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+        echo "Newer commit exists on ${CI_DEFAULT_BRANCH}; skipping stale pipeline."
+        exit 0
+      fi
+    fi
+
 .helm-changes: &helm-changes
   - "clusters/*/helm/**"
   - "clusters/*/api-versions.yaml"
@@ -431,6 +441,7 @@ sync-kargo-projects:
   cache:
     - *mise-cache
     - *uv-cache
+  before_script: *skip-if-stale-main
   script:
     - mise install
     - mise x -- uv sync --frozen
@@ -529,6 +540,7 @@ tofu-buckets-apply:
   cache:
     - *mise-cache
     - *tofu-plugin-cache
+  before_script: *skip-if-stale-main
   script:
     - mise install
     - mise run tofu:fetch-secrets --output /tmp/openbao.env
@@ -552,6 +564,7 @@ tofu-harbor-apply:
   cache:
     - *mise-cache
     - *tofu-plugin-cache
+  before_script: *skip-if-stale-main
   script:
     - mise install
     - mise run tofu:fetch-secrets --output /tmp/openbao.env
@@ -571,6 +584,7 @@ tofu-unifi-apply:
   cache:
     - *mise-cache
     - *tofu-plugin-cache
+  before_script: *skip-if-stale-main
   script:
     - mise install
     - mise run tofu:fetch-secrets --output /tmp/openbao.env
@@ -585,6 +599,7 @@ tofu-unifi-apply:
 
 update-komodo-periphery:
   stage: deploy
+  resource_group: update-komodo-periphery
   needs:
     - job: detect-periphery
       artifacts: true
@@ -603,6 +618,7 @@ update-komodo-periphery:
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_UPDATE_PERIPHERY == "true"'
   cache:
     - *mise-cache
+  before_script: *skip-if-stale-main
   script:
     - |
       if [ -z "${COMPOSE_HOSTS:-}" ]; then
@@ -661,6 +677,7 @@ release-model-image:
 
 release-runner-image:
   stage: release
+  resource_group: release-runner-image
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "release-runner-image"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
@@ -675,6 +692,7 @@ release-runner-image:
     BUILDKIT_HOST: "tcp://buildkitd.gitlab:1234"
     IMAGE_REPO: "ci-images/runner"
     CACHE_REPO: "ci-images/runner-buildcache"
+  before_script: *skip-if-stale-main
   script:
     - |
       mkdir -p "${HOME}/.docker"
