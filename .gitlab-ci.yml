@@ -419,13 +419,14 @@ test-docker:
       done
 
 sync-kargo-projects:
-  stage: test
+  stage: deploy
+  resource_group: sync-kargo-projects
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
       changes:
-        - "clusters/*/helm/*/Chart.yaml"
-        - "clusters/*/helm/*/values.yaml"
+        - "clusters/*/helm/**"
         - ".mise/tasks/ci/sync-kargo-projects"
+        - ".gitlab-ci.yml"
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_SYNC_KARGO_PROJECTS == "true"'
   cache:
     - *mise-cache
@@ -433,22 +434,26 @@ sync-kargo-projects:
   script:
     - mise install
     - mise x -- uv sync --frozen
-    - mise run ci:sync-kargo-projects
     - |
-      if [ -n "$(git status --porcelain clusters/cl01tl/manifests/kargo-projects)" ]; then
-        if [ "${CI_PIPELINE_SOURCE}" = "web" ] && [ -n "${GITLAB_TOKEN:-}" ]; then
-          mise run ci:mr \
-            --head-branch "auto/sync-kargo-projects" \
-            --title "chore(kargo): sync generated project manifests" \
-            --commit-msg "chore(kargo): sync generated project manifests"
-        else
-          echo "ERROR: Kargo project manifests are out of sync. Run 'mise run ci:sync-kargo-projects' and commit."
-          git status --short clusters/cl01tl/manifests/kargo-projects
-          exit 1
-        fi
-      else
-        echo "Kargo project manifests are up to date."
+      MANIFESTS_DIR="$(mktemp -d)"
+      trap 'rm -rf "${MANIFESTS_DIR}"' EXIT
+      AUTH_URL="http://oauth2:${GITLAB_TOKEN}@gitlab-webservice-default.gitlab:8181/${CI_PROJECT_PATH}.git"
+      git clone --branch manifests --single-branch --filter=blob:none "${AUTH_URL}" "${MANIFESTS_DIR}"
+      mise run ci:sync-kargo-projects \
+        --clusters-root clusters \
+        --output-dir "${MANIFESTS_DIR}/clusters/cl01tl/manifests/kargo-projects" \
+        --cluster all
+      cd "${MANIFESTS_DIR}"
+      git config user.name "gitlab-bot"
+      git config user.email "gitlab-bot@alexlebens.dev"
+      git add clusters/cl01tl/manifests/kargo-projects
+      if git diff --cached --quiet; then
+        echo "Kargo project manifests are already up to date."
+        exit 0
       fi
+      git commit -m "chore(kargo): sync generated project and stage manifests"
+      git pull --rebase origin manifests
+      git push origin HEAD:manifests
 
 # ==============================================================================
 # Stage: plan
