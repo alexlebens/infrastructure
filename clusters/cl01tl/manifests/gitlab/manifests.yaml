@@ -188,6 +188,19 @@ metadata:
     helm.sh/chart: anubis-5.5.1
   namespace: gitlab
 ---
+# Source: gitlab/charts/buildkitd/templates/common.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: buildkitd
+  labels:
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: buildkitd
+    helm.sh/chart: buildkitd-5.5.1
+  namespace: gitlab
+---
 # Source: gitlab/charts/cloudflared/templates/common.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -3290,6 +3303,25 @@ data:
       parameters:
         url: "redis://gitlab-valkey-haproxy.gitlab:6379/1"
 ---
+# Source: gitlab/templates/config-map.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: buildkitd-config
+  namespace: gitlab
+  labels:
+    app.kubernetes.io/name: buildkitd-config
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/part-of: gitlab
+data:
+  buildkitd.toml: |
+    [worker.oci]
+      max-parallelism = 4
+      gc = true
+      gckeepstorage = 10000
+    [registry."docker.io"]
+      mirrors = ["harbor.alexlebens.dev/proxy-hub.docker"]
+---
 # Source: gitlab/charts/gitlab/charts/gitlab-runner/templates/role.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: "Role"
@@ -3368,6 +3400,30 @@ spec:
     app.kubernetes.io/controller: main
     app.kubernetes.io/instance: gitlab
     app.kubernetes.io/name: anubis
+---
+# Source: gitlab/charts/buildkitd/templates/common.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: buildkitd
+  labels:
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/service: buildkitd
+    helm.sh/chart: buildkitd-5.5.1
+  namespace: gitlab
+spec:
+  type: ClusterIP
+  ports:
+    - port: 1234
+      targetPort: 1234
+      protocol: TCP
+      name: tcp
+  selector:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/name: buildkitd
 ---
 # Source: gitlab/charts/cloudflared/templates/common.yaml
 apiVersion: v1
@@ -3948,6 +4004,82 @@ spec:
           name: policy
         - emptyDir: {}
           name: tmp
+---
+# Source: gitlab/charts/buildkitd/templates/common.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buildkitd
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: gitlab
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: buildkitd
+    helm.sh/chart: buildkitd-5.5.1
+  namespace: gitlab
+spec:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: gitlab
+      app.kubernetes.io/name: buildkitd
+  template:
+    metadata:
+      labels: 
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: gitlab
+        app.kubernetes.io/name: buildkitd
+    spec: 
+      enableServiceLinks: false
+      serviceAccountName: buildkitd
+      automountServiceAccountToken: false
+      securityContext: 
+        seccompProfile:
+          type: RuntimeDefault
+      hostIPC: false
+      hostNetwork: false
+      hostPID: false
+      dnsPolicy: ClusterFirst
+      containers: 
+        - args:
+          - --addr
+          - tcp://0.0.0.0:1234
+          - --config
+          - /etc/buildkit/buildkitd.toml
+          image: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          livenessProbe:
+            tcpSocket:
+              port: 1234
+          name: main
+          readinessProbe:
+            tcpSocket:
+              port: 1234
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 100m
+              memory: 500Mi
+          securityContext:
+            privileged: true
+          volumeMounts:
+          - mountPath: /var/lib/buildkit
+            name: cache
+          - mountPath: /etc/buildkit/buildkitd.toml
+            name: config
+            readOnly: true
+            subPath: buildkitd.toml
+      volumes: 
+        - emptyDir:
+            sizeLimit: 12Gi
+          name: cache
+        - configMap:
+            name: buildkitd-config
+          name: config
 ---
 # Source: gitlab/charts/cloudflared/templates/common.yaml
 apiVersion: apps/v1
