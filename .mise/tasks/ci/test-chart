@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+#MISE description="Validate changed Helm charts in CI (lint, render, schema, dry-run, Trivy, Harbor, ArgoCD, dashboards)"
+set -euo pipefail
+
+CHARTS="${CHANGED_CHARTS:-}"
+SCHEMA_DIR="${SCHEMA_DIR:-${PWD}/.cache/schemas}"
+KC_TMP=""
+
+cleanup() {
+  if [ -n "${KC_TMP}" ] && [ -f "${KC_TMP}" ]; then
+    rm -f "${KC_TMP}"
+  fi
+}
+trap cleanup EXIT
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --charts)
+      CHARTS="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: mise run ci:test-chart [--charts \"<cluster/chart ...>\"]"
+      echo "Validates changed Helm charts (defaults to CHANGED_CHARTS env var)."
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ -z "${CHARTS}" ]; then
+  echo "No changed Helm charts to validate."
+  exit 0
+fi
+
+for target in ${CHARTS}; do
+  CLUSTER="${target%%/*}"
+  CHART="${target#*/}"
+  CLUSTER_UPPER="$(echo "${CLUSTER}" | tr '[:lower:]' '[:upper:]')"
+  KC_VAR="KUBECONFIG_${CLUSTER_UPPER}"
+  KC_VAL="${!KC_VAR:-}"
+
+  unset KUBECONFIG || true
+  if [ -n "${KC_TMP}" ] && [ -f "${KC_TMP}" ]; then
+    rm -f "${KC_TMP}"
+    KC_TMP=""
+  fi
+
+  if [ -n "${KC_VAL}" ]; then
+    if [ -f "${KC_VAL}" ]; then
+      export KUBECONFIG="${KC_VAL}"
+    else
+      KC_TMP="$(mktemp)"
+      printf '%s\n' "${KC_VAL}" > "${KC_TMP}"
+      chmod 600 "${KC_TMP}"
+      export KUBECONFIG="${KC_TMP}"
+    fi
+  fi
+
+  echo "================================================================================"
+  echo ">> Validating ${CLUSTER}/${CHART}"
+  echo "================================================================================"
+  mise run helm:repo --cluster "${CLUSTER}" --chart "${CHART}"
+  mise run helm:dep --cluster "${CLUSTER}" --chart "${CHART}"
+  mise run helm:lint --cluster "${CLUSTER}" --chart "${CHART}"
+  mise run helm:render --cluster "${CLUSTER}" --chart "${CHART}"
+
+  if [ -n "${KUBECONFIG:-}" ]; then
+    CLUSTER_SCHEMA_DIR="${SCHEMA_DIR}/${CLUSTER}"
+    mkdir -p "${CLUSTER_SCHEMA_DIR}"
+    if ! ls "${CLUSTER_SCHEMA_DIR}"/*.json >/dev/null 2>&1; then
+      SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run kube:generate-schemas --cluster "${CLUSTER}"
+    fi
+    SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
+    mise run check:kubectl --cluster "${CLUSTER}" --chart "${CHART}"
+  else
+    mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
+  fi
+
+  mise run check:trivy --cluster "${CLUSTER}" --chart "${CHART}"
+  mise run ci:harbor-warm --cluster "${CLUSTER}" --chart "${CHART}"
+
+  if [ -n "${ARGOCD_AUTH_TOKEN:-}" ] && [ -n "${ARGOCD_URL:-}" ]; then
+    mise run ci:argocd-diff \
+      --cluster "${CLUSTER}" \
+      --chart "${CHART}" \
+      --server "${ARGOCD_URL}" \
+      --token "${ARGOCD_AUTH_TOKEN}"
+  fi
+
+  if [ -d "clusters/${CLUSTER}/helm/${CHART}/dashboards" ]; then
+    mise run check:dashboards --cluster "${CLUSTER}" --chart "${CHART}"
+  fi
+done

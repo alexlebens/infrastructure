@@ -132,6 +132,12 @@ setup() {
   assert_output --partial "Usage: mise run ci:ssh-cert"
 }
 
+@test "ci:test-chart: --help prints usage" {
+  run "${MISE_TASKS_DIR}/ci/test-chart" --help
+  assert_success
+  assert_output --partial "Usage: mise run ci:test-chart"
+}
+
 @test "kube:kargo-pending: --help prints usage" {
   run "${MISE_TASKS_DIR}/kube/kargo-pending" --help
   assert_success
