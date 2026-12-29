@@ -20,8 +20,12 @@ while [[ $# -gt 0 ]]; do
       EVENT_BEFORE="$2"
       shift 2
       ;;
+    --output)
+      DOTENV_OUTPUT="$2"
+      shift 2
+      ;;
     -h|--help)
-      echo "Usage: mise run gitea:detect-periphery [--base-branch <branch>] [--event-name <name>] [--event-before <sha>]"
+      echo "Usage: mise run ci:detect-periphery [--base-branch <branch>] [--event-name <name>] [--event-before <sha>] [--output <file>]"
       echo "Detects Komodo Periphery changes and outputs 'systemd' (true/false) and 'compose-hosts' (JSON array)."
       exit 0
       ;;
@@ -36,6 +40,7 @@ export BASE_BRANCH="${BASE_BRANCH:-origin/main}"
 export EVENT_NAME="${EVENT_NAME:-${GITHUB_EVENT_NAME:-push}}"
 export EVENT_BEFORE="${EVENT_BEFORE:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
+DOTENV_OUTPUT="${DOTENV_OUTPUT:-}"
 
 # Resolve diff target using shared helper
 # shellcheck source=../../lib/resolve-diff-target.sh
@@ -53,11 +58,11 @@ else
 fi
 
 update_systemd="false"
-if grep -qE "^(clusters/cl01tl/helm/komodo/|\.mise/tasks/host/update-periphery$|\.mise/lib/remote-update-periphery\.sh$|\.mise/tasks/gitea/detect-periphery$|\.gitea/workflows/update-komodo-periphery\.yaml$)" <<< "${CHANGED_FILES}"; then
+if grep -qE "^(clusters/cl01tl/helm/komodo/|\.mise/tasks/host/update-periphery$|\.mise/lib/remote-update-periphery\.sh$|\.mise/tasks/ci/detect-periphery$|\.gitlab-ci\.yml$)" <<< "${CHANGED_FILES}"; then
   update_systemd="true"
 fi
 
-if grep -qE "^(\.mise/tasks/host/deploy-compose$|\.mise/lib/remote-deploy-compose\.sh$|\.mise/tasks/gitea/detect-periphery$|\.gitea/workflows/update-komodo-periphery\.yaml$)" <<< "${CHANGED_FILES}"; then
+if grep -qE "^(\.mise/tasks/host/deploy-compose$|\.mise/lib/remote-deploy-compose\.sh$|\.mise/tasks/ci/detect-periphery$|\.gitlab-ci\.yml$)" <<< "${CHANGED_FILES}"; then
   RAW_COMPOSE_HOSTS=$( (find hosts -mindepth 2 -maxdepth 2 -type d -name "komodo-periphery" 2>/dev/null || true) | cut -d/ -f2 | sort -u)
 else
   RAW_COMPOSE_HOSTS=$( (echo "${CHANGED_FILES}" | grep -E "^hosts/[^/]+/komodo-periphery/" || true) | cut -d/ -f2 | sort -u)
@@ -82,6 +87,13 @@ echo ">> Periphery update detection:"
 echo "  - systemd hosts: ${update_systemd}"
 echo "  - compose hosts: ${COMPOSE_HOSTS_JSON}"
 echo "----"
+
+if [[ -n "${DOTENV_OUTPUT}" ]]; then
+  {
+    echo "UPDATE_SYSTEMD=${update_systemd}"
+    echo "COMPOSE_HOSTS=${VALID_COMPOSE_HOSTS}"
+  } > "${DOTENV_OUTPUT}"
+fi
 
 if [[ -n "${GITHUB_OUTPUT}" ]]; then
   echo "systemd=${update_systemd}" >> "${GITHUB_OUTPUT}"

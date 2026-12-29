@@ -87,7 +87,7 @@ setup() {
   resolve_diff_target
   assert_equal "${DIFF_TARGET}" "main...HEAD"
 
-  run "${MISE_TASKS_DIR}/gitea/detect-helm" --event-name pull_request --base-branch main
+  run "${MISE_TASKS_DIR}/ci/detect-helm" --event-name pull_request --base-branch main
   assert_success
   assert_equal "$(_output_value charts)" "alpha beta gamma"
 }

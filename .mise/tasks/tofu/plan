@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run OpenTofu plan and publish results to Action UI summary and PR comments"
+#MISE description="Run OpenTofu plan and publish results to GitLab MR comments"
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
@@ -7,9 +7,10 @@ REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel
 
 # Parse optional command-line flags
 TOFU_DIR="${TOFU_DIR:-tofu/buckets}"
-GITEA_TOKEN="${GITEA_TOKEN:-}"
-PR_NUMBER="${PR_NUMBER:-}"
-PUBLIC_URL="${PUBLIC_URL:-}"
+GITLAB_TOKEN="${GITLAB_TOKEN:-}"
+MR_IID="${MR_IID:-${CI_MERGE_REQUEST_IID:-}}"
+GITLAB_API_URL="${GITLAB_API_URL:-${CI_API_V4_URL:-}}"
+PROJECT_ID="${PROJECT_ID:-${CI_PROJECT_ID:-}}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,17 +18,17 @@ while [[ $# -gt 0 ]]; do
       TOFU_DIR="$2"
       shift 2
       ;;
-    --gitea-token)
-      GITEA_TOKEN="$2"
+    --gitlab-token)
+      GITLAB_TOKEN="$2"
       shift 2
       ;;
-    --pr-number)
-      PR_NUMBER="$2"
+    --mr-iid)
+      MR_IID="$2"
       shift 2
       ;;
     -h|--help)
-      echo "Usage: mise run tofu:plan [--dir <dir>] [--gitea-token <token>] [--pr-number <number>]"
-      echo "Runs OpenTofu plan and publishes results to Action UI summary and PR comments."
+      echo "Usage: mise run tofu:plan [--dir <dir>] [--gitlab-token <token>] [--mr-iid <iid>]"
+      echo "Runs OpenTofu plan and publishes results to GitLab MR comments."
       exit 0
       ;;
     *)
@@ -84,10 +85,8 @@ else
   cat "${PLAN_ERR}" >&2
   cat "${PLAN_OUT}" >&2
 
-  # Publish error to PR comment if possible before exiting
-  if [ -n "${GITEA_TOKEN}" ] && [ -n "${PR_NUMBER}" ]; then
-    SERVER_URL="${PUBLIC_URL:-${GITHUB_SERVER_URL:-${GITEA_SERVER_URL:-}}}"
-    REPO="${GITHUB_REPOSITORY:-${GITEA_REPOSITORY:-}}"
+  # Publish error to MR comment if possible before exiting
+  if [ -n "${GITLAB_TOKEN}" ] && [ -n "${MR_IID}" ] && [ -n "${GITLAB_API_URL}" ] && [ -n "${PROJECT_ID}" ]; then
     TAG="<!-- tofu-plan-${STACK} -->"
     COMMENT_BODY="${TAG}
 ### OpenTofu Plan: ${PLAN_TITLE}
@@ -162,17 +161,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   } >> "${GITHUB_STEP_SUMMARY}"
 fi
 
-# Publish to Gitea PR Comment
-SERVER_URL="${PUBLIC_URL:-${GITHUB_SERVER_URL:-${GITEA_SERVER_URL:-}}}"
-REPO="${GITHUB_REPOSITORY:-${GITEA_REPOSITORY:-}}"
-
-if [ -n "${GITEA_TOKEN}" ] && [ -n "${PR_NUMBER}" ] && [ -n "${SERVER_URL}" ] && [ -n "${REPO}" ]; then
-  echo ">> Posting OpenTofu plan to PR #${PR_NUMBER} ..."
+# Publish to GitLab MR Comment
+if [ -n "${GITLAB_TOKEN}" ] && [ -n "${MR_IID}" ] && [ -n "${GITLAB_API_URL}" ] && [ -n "${PROJECT_ID}" ]; then
+  echo ">> Posting OpenTofu plan to MR !${MR_IID} ..."
   # shellcheck source=../../lib/pr-comment-upsert.sh
   source "${REPO_ROOT}/.mise/lib/pr-comment-upsert.sh"
   upsert_pr_comment "${TAG}" "${COMMENT_BODY}"
 else
-  echo ">> Skipping PR comment: GITEA_TOKEN=${GITEA_TOKEN:+present}, PR_NUMBER=${PR_NUMBER:-missing}, SERVER_URL=${SERVER_URL:-missing}, REPO=${REPO:-missing}"
+  echo ">> Skipping MR comment: GITLAB_TOKEN=${GITLAB_TOKEN:+present}, MR_IID=${MR_IID:-missing}, GITLAB_API_URL=${GITLAB_API_URL:-missing}, PROJECT_ID=${PROJECT_ID:-missing}"
 fi
 
 # Set action outputs

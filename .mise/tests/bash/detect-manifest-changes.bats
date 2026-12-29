@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/detect-manifests
+# Tests for .mise/tasks/ci/detect-manifests
 
 setup() {
   load 'test_helper/common-setup'
@@ -18,7 +18,7 @@ setup() {
   _fixture_write "clusters/cl01tl/helm/gamma/values.yaml" "c: 1"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value render-dir-csv)" "alpha,gamma"
@@ -31,7 +31,7 @@ gamma"
   git rm -q -r clusters/cl01tl/helm/beta
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_equal "$(_output_value render-dir-csv)" "beta"
 }
@@ -40,14 +40,14 @@ gamma"
   _fixture_write "clusters/cl01tl/helm/beta/values.yaml" "b: 1"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir .
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir .
   assert_success
   assert_output --partial "falling back to HEAD^..HEAD"
   assert_equal "$(_output_value render-dir-csv)" "beta"
 }
 
 @test "detect-manifest-changes: render-all discovers every chart directory" {
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --render-all true
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --render-all true
   assert_success
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value render-dir-csv)" "alpha,beta,gamma"
@@ -57,7 +57,7 @@ gamma"
   _fixture_write "README.md" "x"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_output --partial "No chart changes detected"
   assert_equal "$(_output_value changes-detected)" "false"
@@ -68,14 +68,14 @@ gamma"
   _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir does-not-exist --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir does-not-exist --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_equal "$(_output_value render-dir-csv)" "alpha"
 }
 
 @test "detect-manifest-changes: missing main dir outside the infra repo fails" {
   cd "${BATS_TEST_TMPDIR}"
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir does-not-exist
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir does-not-exist
   assert_failure
   assert_output --partial "Directory 'does-not-exist' not found"
 }
@@ -85,7 +85,7 @@ gamma"
   _fixture_commit
   cd "${BATS_TEST_TMPDIR}"
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir repo --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir repo --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_equal "$(_output_value render-dir-csv)" "alpha"
 }
@@ -95,7 +95,7 @@ gamma"
   _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_output --partial "Skipping Kargo-managed chart(s): alpha"
   assert_equal "$(_output_value changes-detected)" "false"
@@ -107,7 +107,7 @@ gamma"
   _fixture_write "clusters/cl01tl/helm/delta/Chart.yaml" "name: delta"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_output --partial "Bootstrapping new chart(s): delta"
   assert_equal "$(_output_value changes-detected)" "true"
@@ -119,7 +119,7 @@ gamma"
   git rm -q -r clusters/cl01tl/helm/beta
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_output --partial "Pruning deleted chart(s): beta"
   assert_equal "$(_output_value changes-detected)" "true"
@@ -133,7 +133,7 @@ gamma"
   git rm -q -r clusters/cl01tl/helm/beta
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_output --partial "Bootstrapping new chart(s): delta"
   assert_output --partial "Pruning deleted chart(s): beta"
@@ -144,7 +144,7 @@ gamma"
 
 @test "detect-manifest-changes: render-all with manifest-dir still discovers every chart" {
   mkdir -p manifests/clusters/cl01tl/manifests/{alpha,beta,gamma}
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --main-dir . --manifest-dir manifests --render-all true
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --main-dir . --manifest-dir manifests --render-all true
   assert_success
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value render-dir-csv)" "alpha,beta,gamma"
@@ -157,7 +157,7 @@ gamma"
   _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --list-clusters --main-dir . --manifest-dir manifests --diff-target "${BASE_SHA}..HEAD"
   assert_success
   assert_equal "$(_output_value clusters-detected)" "true"
   assert_equal "$(_output_value clusters-matrix)" '["cl02tl"]'
@@ -167,7 +167,7 @@ gamma"
   _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --render-all true
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --list-clusters --main-dir . --render-all true
   assert_success
   assert_equal "$(_output_value clusters-detected)" "true"
   assert_equal "$(_output_value clusters-matrix)" '["cl01tl","cl02tl"]'
@@ -177,7 +177,7 @@ gamma"
   _fixture_write "clusters/cl02tl/helm/spoke-app/Chart.yaml" "name: spoke-app"
   _fixture_commit
 
-  run "${MISE_TASKS_DIR}/gitea/detect-manifests" --list-clusters --main-dir . --render-all true --cluster cl02tl
+  run "${MISE_TASKS_DIR}/ci/detect-manifests" --list-clusters --main-dir . --render-all true --cluster cl02tl
   assert_success
   assert_equal "$(_output_value clusters-detected)" "true"
   assert_equal "$(_output_value clusters-matrix)" '["cl02tl"]'

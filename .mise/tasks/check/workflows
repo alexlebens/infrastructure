@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Validate Gitea Actions workflow YAML files with arbitre"
+#MISE description="Validate .gitlab-ci.yml syntax with yq"
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
@@ -7,38 +7,26 @@ REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel
 # shellcheck source=../../lib/log.sh
 source "${REPO_ROOT}/.mise/lib/log.sh"
 
-WORKFLOW_DIR="${REPO_ROOT}/.gitea/workflows"
+CI_FILE="${REPO_ROOT}/.gitlab-ci.yml"
 
-if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  echo "Usage: mise run check:workflows"
-  echo "Validates Gitea Actions workflows using arbitre."
-  exit 0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: mise run check:workflows"
+      echo "Validates .gitlab-ci.yml YAML syntax using yq."
+      exit 0
+      ;;
+    *)
+      CI_FILE="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ ! -f "${CI_FILE}" ]; then
+  log_fatal "CI configuration file not found: ${CI_FILE}"
 fi
 
-if [ ! -d "${WORKFLOW_DIR}" ]; then
-  log_info "No workflow directory found at ${WORKFLOW_DIR}."
-  exit 0
-fi
-
-log_step "Running arbitre on workflows in .gitea/workflows/"
-
-shopt -s nullglob
-workflows=("${WORKFLOW_DIR}"/*.yaml "${WORKFLOW_DIR}"/*.yml)
-shopt -u nullglob
-
-if [ ${#workflows[@]} -eq 0 ]; then
-  log_info "No workflow files found."
-  exit 0
-fi
-
-arbitre_args=(
-  --profile correctness
-  --ignore 'undefined variable "gitea"'
-)
-
-if [ -f "${REPO_ROOT}/.github/actionlint.yaml" ]; then
-  arbitre_args+=(--config-file "${REPO_ROOT}/.github/actionlint.yaml")
-fi
-
-arbitre "${arbitre_args[@]}" "${workflows[@]}"
-log_success "All workflows passed arbitre!"
+log_step "Validating YAML syntax for ${CI_FILE}"
+yq eval '.' "${CI_FILE}" >/dev/null
+log_success "${CI_FILE} syntax is valid!"

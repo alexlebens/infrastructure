@@ -1,20 +1,19 @@
 #!/usr/bin/env bats
-# Tests for .mise/lib/pr-comment-upsert.sh
+# Tests for .mise/lib/pr-comment-upsert.sh (GitLab REST API v4)
 
 setup() {
   load 'test_helper/common-setup'
   _common_setup
 
-  export GITEA_TOKEN="secret-token"
-  export PR_NUMBER="42"
-  export SERVER_URL="https://gitea.example.invalid"
-  export REPO="owner/repo"
+  export GITLAB_TOKEN="secret-token"
+  export MR_IID="42"
+  export GITLAB_API_URL="https://gitlab.example.invalid/api/v4"
+  export PROJECT_ID="44"
   export CURL_LOG="${BATS_TEST_TMPDIR}/curl.log"
   export COMMENTS_JSON='[]'
   export WRITE_CODE="201"
 
-  # curl stub: GET returns $COMMENTS_JSON, POST/PATCH return $WRITE_CODE.
-  # Every invocation's argv is appended to $CURL_LOG (one arg per line, then "--").
+  # curl stub: GET returns $COMMENTS_JSON, POST/PUT return $WRITE_CODE.
   _stub curl '
 printf "%s\n" "$@" >> "${CURL_LOG}"
 echo "--" >> "${CURL_LOG}"
@@ -36,32 +35,32 @@ fi
   source "${MISE_LIB_DIR}/pr-comment-upsert.sh"
 }
 
-@test "upsert_pr_comment: creates a new comment when no tagged comment exists" {
+@test "upsert_pr_comment: creates a new note when no tagged note exists" {
   COMMENTS_JSON='[{"id": 5, "body": "unrelated"}]'
 
   run upsert_pr_comment "<!-- tag:a -->" "hello"
   assert_success
-  assert_output --partial "Creating new PR comment"
+  assert_output --partial "Creating new MR comment"
 
   run cat "${CURL_LOG}"
   assert_line "POST"
-  assert_line "${SERVER_URL}/api/v1/repos/owner/repo/issues/42/comments"
+  assert_line "${GITLAB_API_URL}/projects/44/merge_requests/42/notes"
   assert_line 'DATA={"body":"hello"}'
-  assert_line "Authorization: token secret-token"
-  refute_line "PATCH"
+  assert_line "PRIVATE-TOKEN: secret-token"
+  refute_line "PUT"
 }
 
-@test "upsert_pr_comment: updates the first comment containing the tag" {
+@test "upsert_pr_comment: updates the first note containing the tag" {
   COMMENTS_JSON='[{"id": 5, "body": "unrelated"}, {"id": 7, "body": "x <!-- tag:a --> y"}, {"id": 9, "body": "<!-- tag:a -->"}]'
   WRITE_CODE=200
 
   run upsert_pr_comment "<!-- tag:a -->" "new body"
   assert_success
-  assert_output --partial "Updating existing PR comment #7"
+  assert_output --partial "Updating existing MR comment #7"
 
   run cat "${CURL_LOG}"
-  assert_line "PATCH"
-  assert_line "${SERVER_URL}/api/v1/repos/owner/repo/issues/comments/7"
+  assert_line "PUT"
+  assert_line "${GITLAB_API_URL}/projects/44/merge_requests/42/notes/7"
   refute_line "POST"
 }
 
@@ -72,32 +71,32 @@ fi
   assert_line 'DATA={"body":"line \"one\"\nline two"}'
 }
 
-@test "upsert_pr_comment: comments with null body are ignored" {
+@test "upsert_pr_comment: notes with null body are ignored" {
   COMMENTS_JSON='[{"id": 3, "body": null}]'
   run upsert_pr_comment "<!-- t -->" "b"
   assert_success
-  assert_output --partial "Creating new PR comment"
+  assert_output --partial "Creating new MR comment"
 }
 
 @test "upsert_pr_comment: API error object (non-array) falls back to create" {
   COMMENTS_JSON='{"message": "not found"}'
   run upsert_pr_comment "<!-- t -->" "b"
   assert_success
-  assert_output --partial "Creating new PR comment"
+  assert_output --partial "Creating new MR comment"
 }
 
 @test "upsert_pr_comment: non-JSON listing response falls back to create" {
   COMMENTS_JSON='<html>502 Bad Gateway</html>'
   run upsert_pr_comment "<!-- t -->" "b"
   assert_success
-  assert_output --partial "Creating new PR comment"
+  assert_output --partial "Creating new MR comment"
 }
 
 @test "upsert_pr_comment: failed create logs a warning but does not fail the caller" {
   WRITE_CODE=500
   run upsert_pr_comment "<!-- t -->" "b"
   assert_success
-  assert_output --partial "Warning: Failed to create PR comment (HTTP 500)"
+  assert_output --partial "Warning: Failed to create MR comment (HTTP 500)"
 }
 
 @test "upsert_pr_comment: failed update logs a warning" {
@@ -105,5 +104,5 @@ fi
   WRITE_CODE=403
   run upsert_pr_comment "<!-- t -->" "b"
   assert_success
-  assert_output --partial "Warning: Failed to update PR comment (HTTP 403)"
+  assert_output --partial "Warning: Failed to update MR comment (HTTP 403)"
 }

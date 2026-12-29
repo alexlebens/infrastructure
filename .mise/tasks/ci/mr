@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""GitLab Merge Request Manager.
+
+Reusable, workflow-agnostic script to detect changes in a repository or directory,
+commit and push them, and manage the GitLab Merge Request lifecycle (creating, updating,
+or automerging).
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+
+
+def run_cmd(
+    cmd: list[str], cwd: str | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
+    """Run a shell command and return CompletedProcess."""
+    return subprocess.run(cmd, cwd=cwd, check=check, text=True, capture_output=True)
+
+
+def write_github_output(outputs: dict[str, str]):
+    """Append outputs to GITHUB_OUTPUT environment file when set.
+
+    Multi-line values are written using the heredoc syntax so they cannot
+    corrupt subsequent outputs.
+    """
+    output_file = os.getenv("GITHUB_OUTPUT")
+    if not output_file:
+        return
+    with open(output_file, "a", encoding="utf-8") as f:
+        for key, value in outputs.items():
+            value = str(value)
+            if "\n" in value:
+                delimiter = "EOF"
+                while delimiter in value.splitlines():
+                    delimiter = f"EOF_{random.randint(0, 1_000_000)}"
+                f.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
+            else:
+                f.write(f"{key}={value}\n")
+
+
+def redact(text: str, secret: str) -> str:
+    """Replace every occurrence of secret in text with a placeholder."""
+    if not secret:
+        return text
+    return text.replace(secret, "***")
+
+
+def build_auth_repo_url(gitlab_url: str, repo: str, token: str) -> str:
+    """Build an authenticated HTTPS clone/push URL for repo on gitlab_url."""
+    parsed_url = urlparse(gitlab_url)
+    auth_netloc = f"oauth2:{token}@{parsed_url.netloc}"
+    repo_path = repo.strip("/")
+    if not repo_path.endswith(".git"):
+        repo_path = f"{repo_path}.git"
+    return f"{parsed_url.scheme}://{auth_netloc}/{repo_path}"
+
+
+def encode_project(project_id: str, repo: str) -> str:
+    """Return URL-safe GitLab project identifier."""
+    if project_id:
+        return urllib.parse.quote(str(project_id), safe="")
+    return urllib.parse.quote(repo.strip("/"), safe="")
+
+
+def find_open_mr(gitlab_url: str, project: str, token: str, head_branch: str) -> dict | None:
+    """Return the first open MR whose source_branch matches head_branch, if any."""
+    encoded_branch = urllib.parse.quote(head_branch, safe="")
+    list_url = (
+        f"{gitlab_url}/api/v4/projects/{project}/merge_requests"
+        f"?state=opened&source_branch={encoded_branch}&per_page=20"
+    )
+    status_code, mrs_data = gitlab_api_request(list_url, token, method="GET")
+    if status_code != 200 or not isinstance(mrs_data, list):
+        return None
+    for mr in mrs_data:
+        if mr.get("source_branch") == head_branch:
+            return mr
+    return None
+
+
+def gitlab_api_request(
+    url: str,
+    token: str,
+    method: str = "GET",
+    data: dict | None = None,
+) -> tuple[int, dict | list | str]:
+    """Perform HTTP request against GitLab REST API v4."""
+    headers = {
+        "PRIVATE-TOKEN": token,
+        "Content-Type": "application/json",
+        "User-Agent": "infrastructure-ci-mr-sync",
+    }
+    body_bytes = json.dumps(data).encode("utf-8") if data is not None else None
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+
+    try:
+        with urllib.request.urlopen(req) as resp:
+            status = resp.status
+            resp_text = resp.read().decode("utf-8")
+            try:
+                return status, json.loads(resp_text)
+            except json.JSONDecodeError:
+                return status, resp_text
+    except HTTPError as e:
+        resp_text = e.read().decode("utf-8")
+        try:
+            return e.code, json.loads(resp_text)
+        except json.JSONDecodeError:
+            return e.code, resp_text
+    except URLError as e:
+        print(f">> Network error contacting GitLab API: {e}", flush=True)
+        return 0, str(e)
+
+
+def main():
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True)
+    if isinstance(sys.stderr, io.TextIOWrapper):
+        sys.stderr.reconfigure(line_buffering=True)
+
+    parser = argparse.ArgumentParser(
+        description="Manage Git commits, pushes, and GitLab Merge Requests."
+    )
+    parser.add_argument(
+        "--work-dir",
+        default=os.getenv("WORK_DIR", "."),
+        help="Working directory of git repository (default: .)",
+    )
+    parser.add_argument(
+        "--add-path",
+        default=os.getenv("ADD_PATH", "."),
+        help="Path(s) to git add before committing (default: .)",
+    )
+    parser.add_argument(
+        "--base-branch",
+        default=os.getenv("BASE_BRANCH", "main"),
+        help="Target branch for MR (default: main).",
+    )
+    parser.add_argument(
+        "--head-branch",
+        default=os.getenv("HEAD_BRANCH", ""),
+        help="Source branch containing new changes.",
+    )
+    parser.add_argument(
+        "--force-push",
+        action="store_true",
+        default=os.getenv("FORCE_PUSH", "false").lower() == "true",
+        help="Force push branch to remote (default: false).",
+    )
+    parser.add_argument(
+        "--is-automerge",
+        default=os.getenv("IS_AUTOMERGE", "false"),
+        help="Whether to automatically merge the MR (default: false).",
+    )
+    parser.add_argument(
+        "--token",
+        default=os.getenv("GITLAB_TOKEN", ""),
+        help="GitLab API token (PRIVATE-TOKEN).",
+    )
+    parser.add_argument(
+        "--url",
+        default=os.getenv(
+            "GITLAB_URL",
+            os.getenv("CI_SERVER_URL", "https://gitlab.alexlebens.dev"),
+        ),
+        help="GitLab base URL.",
+    )
+    parser.add_argument(
+        "--project-id",
+        default=os.getenv("PROJECT_ID", os.getenv("CI_PROJECT_ID", "")),
+        help="GitLab numeric project ID (defaults to CI_PROJECT_ID).",
+    )
+    parser.add_argument(
+        "--repo",
+        default=os.getenv("REPOSITORY", os.getenv("CI_PROJECT_PATH", "")),
+        help="Target repository in format group/repo (defaults to CI_PROJECT_PATH).",
+    )
+    parser.add_argument(
+        "--title",
+        default=os.getenv("TITLE", os.getenv("MR_TITLE", "Automated Merge Request")),
+        help="Merge request title.",
+    )
+    parser.add_argument(
+        "--body",
+        default=os.getenv("BODY", os.getenv("MR_BODY", "Automated changes pushed by CI pipeline.")),
+        help="Merge request description markdown.",
+    )
+    parser.add_argument(
+        "--body-file",
+        default=os.getenv("BODY_FILE", ""),
+        help="Path to file containing merge request description markdown.",
+    )
+    parser.add_argument(
+        "--commit-msg",
+        default=os.getenv("COMMIT_MSG", "chore: automated update"),
+        help="Git commit message.",
+    )
+    parser.add_argument(
+        "--update-comment",
+        default=os.getenv("UPDATE_COMMENT", ""),
+        help="Optional comment markdown to post when updating an existing merge request.",
+    )
+    parser.add_argument(
+        "--update-body",
+        action="store_true",
+        default=os.getenv("UPDATE_BODY", "false").lower() == "true",
+        help="Whether to overwrite the MR description when updating an existing MR (default: false).",
+    )
+
+    args = parser.parse_args()
+
+    work_dir = os.path.abspath(args.work_dir)
+    if not os.path.isdir(work_dir):
+        print(
+            f"Error: Working directory '{work_dir}' not found.",
+            flush=True,
+        )
+        sys.exit(1)
+
+    base_branch = args.base_branch
+    head_branch = args.head_branch
+    force_push = args.force_push
+    is_automerge = args.is_automerge.lower() == "true"
+    token = args.token
+    gitlab_url = args.url.rstrip("/")
+    repo = args.repo
+    project = encode_project(args.project_id, repo)
+    title = args.title
+    commit_msg = args.commit_msg
+    update_comment = args.update_comment
+
+    if not head_branch:
+        print("Error: --head-branch or HEAD_BRANCH is required.", flush=True)
+        sys.exit(1)
+    if not token:
+        print("Error: --token or GITLAB_TOKEN is required.", flush=True)
+        sys.exit(1)
+    if not gitlab_url or not project:
+        print(
+            "Error: GitLab URL and project (--project-id / --repo) must be specified.", flush=True
+        )
+        sys.exit(1)
+
+    # Check git status in working directory
+    status_proc = run_cmd(["git", "status", "--porcelain"], cwd=work_dir)
+    git_status = status_proc.stdout.strip()
+
+    if not git_status:
+        print(f">> No changes detected in {work_dir}, skipping commit and MR creation.")
+        write_github_output(
+            {
+                "changes-detected": "false",
+                "changed-files-count": "0",
+                "push": "false",
+                "pushed": "false",
+                "head-branch": head_branch,
+                "merge-request-operation": "none",
+                "mr-op": "none",
+                "merge-request-iid": "",
+                "mr-iid": "",
+                "merge-request-url": "",
+                "mr-url": "",
+            }
+        )
+        sys.exit(0)
+
+    changed_files_count = len(git_status.splitlines())
+    print(f">> Changes detected ({changed_files_count} files/entries):")
+    print(git_status)
+    print()
+
+    # Ensure on head_branch in working directory
+    curr_branch_proc = run_cmd(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=work_dir, check=False
+    )
+    curr_branch = curr_branch_proc.stdout.strip()
+    if curr_branch and curr_branch != head_branch:
+        print(f">> Switching to branch '{head_branch}' (from '{curr_branch}') ...")
+        run_cmd(["git", "checkout", "-B", head_branch], cwd=work_dir)
+
+    # Ensure git committer identity is configured
+    user_name_check = run_cmd(["git", "config", "user.name"], cwd=work_dir, check=False)
+    if not user_name_check.stdout.strip():
+        run_cmd(["git", "config", "user.name", "gitlab-bot"], cwd=work_dir)
+    user_email_check = run_cmd(["git", "config", "user.email"], cwd=work_dir, check=False)
+    if not user_email_check.stdout.strip():
+        run_cmd(["git", "config", "user.email", "gitlab-bot@alexlebens.dev"], cwd=work_dir)
+
+    print(f">> Committing changes to {head_branch} ...")
+    run_cmd(["git", "add", args.add_path], cwd=work_dir)
+    run_cmd(["git", "commit", "-m", commit_msg], cwd=work_dir)
+
+    # Construct authenticated push URL
+    push_repo = repo or str(args.project_id)
+    auth_repo_url = build_auth_repo_url(gitlab_url, push_repo, token)
+
+    push_cmd = ["git", "push", "-u"]
+    if force_push:
+        push_cmd.append("-f")
+    push_cmd.extend([auth_repo_url, head_branch])
+
+    print(
+        f">> Pushing changes to {gitlab_url}/{push_repo} on branch {head_branch}"
+        f" (force={force_push}) ..."
+    )
+    # Never let a CalledProcessError traceback leak the tokenised push URL.
+    push_proc = run_cmd(push_cmd, cwd=work_dir, check=False)
+    if push_proc.returncode != 0:
+        print(
+            f">> Error: git push failed (exit {push_proc.returncode}):\n"
+            f"{redact(push_proc.stderr.strip(), token)}",
+            flush=True,
+        )
+        sys.exit(1)
+    print(">> Push completed successfully.")
+    print()
+    print("----")
+
+    mr_operation = "none"
+    mr_iid = ""
+    mr_url = ""
+
+    # Resolve MR description content
+    mr_body = ""
+    if args.body_file and os.path.isfile(args.body_file):
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            mr_body = f.read().strip()
+    elif args.body:
+        mr_body = args.body.strip()
+    else:
+        mr_body = "Automated changes pushed by CI pipeline."
+
+    # If not an automerge MR, check if an open MR from head_branch already exists
+    if not is_automerge:
+        print(f">> Checking for existing open MR from {head_branch} into {base_branch} ...")
+        existing_mr = find_open_mr(gitlab_url, project, token, head_branch)
+
+        if existing_mr:
+            existing_mr_iid = existing_mr["iid"]
+            mr_url = existing_mr.get(
+                "web_url", f"{gitlab_url}/{push_repo}/-/merge_requests/{existing_mr_iid}"
+            )
+            print(f">> Found open MR !{existing_mr_iid}. Updating MR ...")
+
+            put_url = f"{gitlab_url}/api/v4/projects/{project}/merge_requests/{existing_mr_iid}"
+            put_payload: dict[str, str] = {}
+            if args.update_body and mr_body:
+                put_payload["description"] = mr_body
+            if title:
+                put_payload["title"] = title
+
+            if put_payload:
+                put_status, _ = gitlab_api_request(put_url, token, method="PUT", data=put_payload)
+                if put_status in (200, 201):
+                    print(f">> Merge Request !{existing_mr_iid} updated successfully!")
+                    mr_operation = "updated"
+                    mr_iid = str(existing_mr_iid)
+                else:
+                    print(
+                        f">> Warning: Failed to update MR !{existing_mr_iid} (HTTP {put_status})."
+                    )
+            else:
+                mr_operation = "updated"
+                mr_iid = str(existing_mr_iid)
+
+            if update_comment:
+                print(f">> Posting update comment to MR !{existing_mr_iid} ...")
+                comment_url = (
+                    f"{gitlab_url}/api/v4/projects/{project}/merge_requests/{existing_mr_iid}/notes"
+                )
+                comment_status, _ = gitlab_api_request(
+                    comment_url, token, method="POST", data={"body": update_comment}
+                )
+                if comment_status in (200, 201):
+                    print(f">> Update comment posted to MR !{existing_mr_iid} successfully!")
+                else:
+                    print(
+                        f">> Warning: Failed to post comment to MR !{existing_mr_iid}"
+                        f" (HTTP {comment_status})."
+                    )
+
+    # If not updated, create a new MR
+    if mr_operation == "none":
+        print(f">> Creating new Merge Request for {head_branch} ...")
+        create_url = f"{gitlab_url}/api/v4/projects/{project}/merge_requests"
+
+        create_payload = {
+            "source_branch": head_branch,
+            "target_branch": base_branch,
+            "title": title,
+            "description": mr_body,
+            "remove_source_branch": True,
+        }
+
+        create_status, create_data = gitlab_api_request(
+            create_url, token, method="POST", data=create_payload
+        )
+
+        if create_status == 201 and isinstance(create_data, dict):
+            mr_iid = str(create_data.get("iid", ""))
+            mr_url = create_data.get(
+                "web_url", f"{gitlab_url}/{push_repo}/-/merge_requests/{mr_iid}"
+            )
+            mr_operation = "created"
+            print(f">> Merge Request !{mr_iid} created successfully!")
+        elif create_status in (409, 422):
+            print(f">> Merge Request already exists (HTTP {create_status}).")
+            existing = find_open_mr(gitlab_url, project, token, head_branch)
+            if existing:
+                mr_iid = str(existing.get("iid", ""))
+                mr_url = existing.get(
+                    "web_url", f"{gitlab_url}/{push_repo}/-/merge_requests/{mr_iid}"
+                )
+                print(f">> Found existing open MR !{mr_iid}.")
+        else:
+            print(
+                f">> Failed to create MR, HTTP {create_status}: {create_data}",
+                flush=True,
+            )
+            sys.exit(1)
+
+    # Handle Automerge if requested
+    if is_automerge and mr_iid:
+        print(f">> Automerging MR !{mr_iid} ...", flush=True)
+        time.sleep(2.0)
+
+        mr_url_api = f"{gitlab_url}/api/v4/projects/{project}/merge_requests/{mr_iid}"
+        merge_url = f"{mr_url_api}/merge"
+        max_retries = 15
+        base_delay = 3.0
+        merged = False
+
+        for attempt in range(1, max_retries + 1):
+            get_status, get_data = gitlab_api_request(mr_url_api, token, method="GET")
+            if (
+                get_status == 200
+                and isinstance(get_data, dict)
+                and get_data.get("state") == "merged"
+            ):
+                print(f">> Merge Request !{mr_iid} is already merged!", flush=True)
+                mr_operation = "merged"
+                merged = True
+                break
+
+            merge_status, merge_data = gitlab_api_request(merge_url, token, method="PUT", data={})
+
+            if merge_status in (200, 201):
+                print(f">> Merge Request !{mr_iid} merged successfully!", flush=True)
+                mr_operation = "merged"
+                merged = True
+                break
+
+            time.sleep(1.0)
+            verify_status, verify_data = gitlab_api_request(mr_url_api, token, method="GET")
+            if (
+                verify_status == 200
+                and isinstance(verify_data, dict)
+                and verify_data.get("state") == "merged"
+            ):
+                print(
+                    f">> Merge Request !{mr_iid} merged successfully (verified via GET)!",
+                    flush=True,
+                )
+                mr_operation = "merged"
+                merged = True
+                break
+
+            if merge_status in (405, 406, 409, 422, 500) and attempt < max_retries:
+                delay = base_delay + (attempt * 1.5) + random.uniform(0.5, 2.0)
+                print(
+                    f">> Automerge attempt {attempt}/{max_retries} for MR !{mr_iid} returned"
+                    f" HTTP {merge_status} ({merge_data}). Retrying in {delay:.1f}s ...",
+                    flush=True,
+                )
+                time.sleep(delay)
+            else:
+                print(
+                    f">> Failed to automerge MR !{mr_iid}, HTTP {merge_status}: {merge_data}",
+                    flush=True,
+                )
+                break
+
+        if not merged:
+            print(
+                f">> Automerge failed, deleting remote branch {head_branch} ...",
+                flush=True,
+            )
+            del_proc = run_cmd(
+                ["git", "push", auth_repo_url, "--delete", head_branch],
+                cwd=work_dir,
+                check=False,
+            )
+            if del_proc.returncode != 0:
+                print(
+                    f">> Note: Failed to delete remote branch {head_branch}:"
+                    f" {redact(del_proc.stderr.strip(), token)}",
+                    flush=True,
+                )
+            sys.exit(1)
+
+    if not mr_url and mr_iid:
+        mr_url = f"{gitlab_url}/{push_repo}/-/merge_requests/{mr_iid}"
+
+    write_github_output(
+        {
+            "changes-detected": "true",
+            "changed-files-count": str(changed_files_count),
+            "push": "true",
+            "pushed": "true",
+            "head-branch": head_branch,
+            "merge-request-operation": mr_operation,
+            "mr-op": mr_operation,
+            "merge-request-iid": mr_iid,
+            "mr-iid": mr_iid,
+            "merge-request-url": mr_url,
+            "mr-url": mr_url,
+        }
+    )
+
+
+if __name__ == "__main__":
+    main()

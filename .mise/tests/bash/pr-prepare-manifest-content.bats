@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Tests for .mise/tasks/gitea/prepare-manifest-pr
+# Tests for .mise/tasks/ci/prepare-manifest-pr
 
 setup() {
   load 'test_helper/common-setup'
@@ -8,7 +8,7 @@ setup() {
 }
 
 @test "pr-prepare-manifest-content: standard update title, commit message and body" {
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" \
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" \
     --event-name pull_request --actor alice --sha 0123456789abcdef \
     --ref-name main --changed-charts "grafana,loki"
   assert_success
@@ -23,7 +23,7 @@ setup() {
 }
 
 @test "pr-prepare-manifest-content: automerge variant adds automerge note" {
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --is-automerge true --sha abcdef0123
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --is-automerge true --sha abcdef0123
   assert_success
   assert_equal "$(_output_value title)" "Automated Manifest Update - Automerge"
   assert_equal "$(_output_value commit-msg)" "chore: Update manifests after automerge"
@@ -32,7 +32,7 @@ setup() {
 }
 
 @test "pr-prepare-manifest-content: update-comment contains trigger details" {
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --actor bob --sha 1111111222 --changed-charts "a"
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --actor bob --sha 1111111222 --changed-charts "a"
   assert_success
   run _output_multiline update-comment
   assert_line --regexp '^### Update Details \([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC\)$'
@@ -42,7 +42,7 @@ setup() {
 
 @test "pr-prepare-manifest-content: defaults come from GITHUB_* environment variables" {
   GITHUB_EVENT_NAME=schedule GITHUB_ACTOR=carol GITHUB_SHA=fedcba9876 GITHUB_REF_NAME=release \
-    run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr"
+    run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr"
   assert_success
   run _output_multiline body
   assert_line --partial '`schedule` by `@carol`'
@@ -58,7 +58,7 @@ setup() {
   echo a > "${m}/clusters/cl01tl/manifests/alpha/ConfigMap-alpha.yaml"
   echo a > "${m}/clusters/other/manifests/beta/ConfigMap-beta.yaml"
 
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --manifest-dir "${m}"
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --manifest-dir "${m}"
   assert_success
   run _output_multiline body
   assert_line --partial '**Charts Updated**: `alpha,zeta`'
@@ -70,14 +70,14 @@ setup() {
   mkdir -p "${m}/clusters/cl01tl/manifests/zeta"
   echo a > "${m}/clusters/cl01tl/manifests/zeta/x.yaml"
 
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --manifest-dir "${m}" --changed-charts explicit
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --manifest-dir "${m}" --changed-charts explicit
   assert_success
   run _output_multiline body
   assert_line --partial '**Charts Updated**: `explicit`'
 }
 
 @test "pr-prepare-manifest-content: unknown argument fails" {
-  run "${MISE_TASKS_DIR}/gitea/prepare-manifest-pr" --nope
+  run "${MISE_TASKS_DIR}/ci/prepare-manifest-pr" --nope
   assert_failure
   assert_output --partial "Unknown argument"
 }
