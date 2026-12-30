@@ -35,7 +35,7 @@ _common_setup() {
   GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/github_output"
   : > "${GITHUB_OUTPUT}"
   export GITHUB_OUTPUT
-  unset GITHUB_EVENT_NAME GITHUB_STEP_SUMMARY
+  unset GITHUB_EVENT_NAME GITHUB_STEP_SUMMARY GITLAB_USER_LOGIN
 
   # Directory for command stubs, prepended to PATH.
   MOCK_BIN="${BATS_TEST_TMPDIR}/bin"
