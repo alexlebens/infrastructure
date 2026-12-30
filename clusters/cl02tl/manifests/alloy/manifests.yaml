@@ -394,19 +394,31 @@ data:
     prometheus.scrape "ksm" {
       targets         = discovery.relabel.ksm.output
       scrape_interval = "30s"
+      clustering {
+        enabled = true
+      }
       forward_to      = [prometheus.remote_write.cl01tl.receiver]
     }
     
     // --- ServiceMonitors, PodMonitors & Probes ---
     prometheus.operator.servicemonitors "all" {
+      clustering {
+        enabled = true
+      }
       forward_to = [prometheus.remote_write.cl01tl.receiver]
     }
     
     prometheus.operator.podmonitors "all" {
+      clustering {
+        enabled = true
+      }
       forward_to = [prometheus.remote_write.cl01tl.receiver]
     }
     
     prometheus.operator.probes "all" {
+      clustering {
+        enabled = true
+      }
       forward_to = [prometheus.remote_write.cl01tl.receiver]
     }
     
@@ -416,6 +428,11 @@ data:
       }
       endpoint {
         url = "https://prometheus-write.alexlebens.dev/api/v1/receive"
+        queue_config {
+          capacity             = 5000
+          max_shards           = 5
+          max_samples_per_send = 1000
+        }
       }
     }
 ---
@@ -617,6 +634,39 @@ subjects:
     name: alloy
     namespace: alloy
 ---
+# Source: alloy/charts/alloy/templates/cluster_service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy-cluster
+  namespace: alloy
+  labels:
+    helm.sh/chart: alloy-1.17.0
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/version: "v1.23.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: alloy
+    app.kubernetes.io/component: networking
+spec:
+  type: ClusterIP
+  clusterIP: 'None'
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+  ports:
+    # Do not include the -metrics suffix in the port name, otherwise metrics
+    # can be double-collected with the non-headless Service if it's also
+    # enabled.
+    #
+    # This service should only be used for clustering, and not metric
+    # collection.
+    - name: http
+      port: 12345
+      targetPort: 12345
+      protocol: "TCP"
+---
 # Source: alloy/charts/alloy/templates/service.yaml
 apiVersion: v1
 kind: Service
@@ -682,6 +732,8 @@ spec:
             - --storage.path=/tmp/alloy
             - --server.http.listen-addr=0.0.0.0:12345
             - --server.http.ui-path-prefix=/
+            - --cluster.enabled=true
+            - --cluster.join-addresses=alloy-cluster
             - --stability.level=generally-available
           env:
             - name: ALLOY_DEPLOY_MODE
@@ -706,7 +758,7 @@ spec:
             timeoutSeconds: 1
           resources:
             limits:
-              memory: 500Mi
+              memory: 800Mi
             requests:
               cpu: 20m
               memory: 100Mi
