@@ -21,7 +21,7 @@ dependencies:
 ## Mode 1: Native OIDC
 
 Used when the upstream application natively supports OpenID Connect (e.g. Immich, Audiobookshelf, Actual Budget,
-Grafana, Gitea).
+Grafana, GitLab).
 
 ### Values Configuration (`values.yaml`)
 
