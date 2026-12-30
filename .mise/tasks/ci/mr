@@ -74,6 +74,16 @@ def encode_project(project_id: str, repo: str) -> str:
     return urllib.parse.quote(repo.strip("/"), safe="")
 
 
+def normalize_labels(raw: str) -> str:
+    """Strip whitespace, drop empties, and deduplicate comma-separated labels."""
+    seen: list[str] = []
+    for item in raw.split(","):
+        label = item.strip()
+        if label and label not in seen:
+            seen.append(label)
+    return ",".join(seen)
+
+
 def find_open_mr(gitlab_url: str, project: str, token: str, head_branch: str) -> dict | None:
     """Return the first open MR whose source_branch matches head_branch, if any."""
     encoded_branch = urllib.parse.quote(head_branch, safe="")
@@ -218,6 +228,14 @@ def main():
         default=os.getenv("UPDATE_BODY", "false").lower() == "true",
         help="Whether to overwrite the MR description when updating an existing MR (default: false).",
     )
+    parser.add_argument(
+        "--labels",
+        default=os.getenv("LABELS", os.getenv("MR_LABELS", "Automated")),
+        help=(
+            "Comma-separated GitLab labels to apply to the merge request "
+            "(default: Automated; pass empty string to disable)."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -240,6 +258,7 @@ def main():
     title = args.title
     commit_msg = args.commit_msg
     update_comment = args.update_comment
+    labels = normalize_labels(args.labels)
 
     if not head_branch:
         print("Error: --head-branch or HEAD_BRANCH is required.", flush=True)
@@ -254,7 +273,7 @@ def main():
         sys.exit(1)
 
     # Check git status in working directory
-    status_proc = run_cmd(["git", "status", "--porcelain"], cwd=work_dir)
+    status_proc = run_cmd(["git", "status", "--porcelain", "--", args.add_path], cwd=work_dir)
     git_status = status_proc.stdout.strip()
 
     if not git_status:
@@ -299,7 +318,7 @@ def main():
         run_cmd(["git", "config", "user.email", "gitlab-bot@alexlebens.dev"], cwd=work_dir)
 
     print(f">> Committing changes to {head_branch} ...")
-    run_cmd(["git", "add", args.add_path], cwd=work_dir)
+    run_cmd(["git", "add", "--", args.add_path], cwd=work_dir)
     run_cmd(["git", "commit", "-m", commit_msg], cwd=work_dir)
 
     # Construct authenticated push URL
@@ -360,6 +379,8 @@ def main():
                 put_payload["description"] = mr_body
             if title:
                 put_payload["title"] = title
+            if labels:
+                put_payload["add_labels"] = labels
 
             if put_payload:
                 put_status, _ = gitlab_api_request(put_url, token, method="PUT", data=put_payload)
@@ -396,13 +417,15 @@ def main():
         print(f">> Creating new Merge Request for {head_branch} ...")
         create_url = f"{gitlab_url}/api/v4/projects/{project}/merge_requests"
 
-        create_payload = {
+        create_payload: dict[str, str | bool] = {
             "source_branch": head_branch,
             "target_branch": base_branch,
             "title": title,
             "description": mr_body,
             "remove_source_branch": True,
         }
+        if labels:
+            create_payload["labels"] = labels
 
         create_status, create_data = gitlab_api_request(
             create_url, token, method="POST", data=create_payload
