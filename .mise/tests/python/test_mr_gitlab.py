@@ -380,9 +380,7 @@ def test_main_update_mr_uses_add_labels(
     )
     mr.main()
     put_calls = [
-        data
-        for method, url, data in api.calls
-        if method == "PUT" and "/merge_requests/12" in url
+        data for method, url, data in api.calls if method == "PUT" and "/merge_requests/12" in url
     ]
     assert len(put_calls) == 1
     assert put_calls[0]["add_labels"] == "Automated"
