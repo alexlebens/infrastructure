@@ -4,6 +4,7 @@
 setup() {
   load 'test_helper/common-setup'
   _common_setup
+  unset CHANGED_CHARTS
   cd "${BATS_TEST_TMPDIR}"
 }
 
