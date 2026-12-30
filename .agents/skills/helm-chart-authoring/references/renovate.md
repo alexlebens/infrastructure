@@ -38,7 +38,7 @@ appVersion: '1.2.3'
   `image.repository`.
 - **`datasource=github-releases`**: Use only when the primary container image is not directly specified in `values.yaml`
   (e.g. umbrella charts or wrapped third-party charts).
-- **`gitea-releases`**: Avoid unless formal Gitea Release objects are published.
+- **`gitlab-releases`**: Avoid unless formal GitLab Release objects are published.
 
 ---
 

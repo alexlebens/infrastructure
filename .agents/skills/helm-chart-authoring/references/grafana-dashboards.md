@@ -32,7 +32,7 @@ Grafana folders must use single-word functional categories (`GrafanaFolder` reso
 - `networking`: Ingress, service mesh, DNS, TLS, proxies (traefik, cilium, external-dns, cert-manager).
 - `storage`: S3 object storage, block/Ceph, backups (ceph, garage, volsync, backrest).
 - `platform`: Shared cluster services, operators, databases, CI/CD, auth (cloudnative-pg, mongodb, valkey, openbao,
-  pocket-id, gitea, argocd, loki, blackbox).
+  pocket-id, gitlab, argocd, loki, blackbox).
 - `applications`: End-user self-hosted services and media stack (immich, jellyfin, audiobookshelf, actual, radarr,
   bazarr).
 - `iot`: Smart home devices and sensors (airgradient, shelly) — displayed with title `IoT`.
