@@ -102,7 +102,7 @@ _init_manifest_clone() {
   run git -C infrastructure-manifests rev-parse --abbrev-ref HEAD
   assert_output "auto/update-manifests"
   run git -C infrastructure-manifests config user.name
-  assert_output "gitea-bot"
+  assert_output "gitlab-bot"
 }
 
 @test "detect-manifest-mode: checks out and rebases existing remote branch" {

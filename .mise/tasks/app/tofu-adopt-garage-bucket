@@ -17,7 +17,7 @@ set -euo pipefail
 #   Import API for garage_bucket resources. If a bucket already exists in Garage,
 #   tofu plan/apply fails (import errors or 409 Conflict).
 #   This script queries the Garage clusters for the internal hex IDs and safely
-#   injects the instance entries into Gitea remote state JSON.
+#   injects the instance entries into GitLab HTTP remote state JSON.
 # ==============================================================================
 
 APP_NAME="${1:-}"
@@ -29,8 +29,8 @@ fi
 
 BUCKET_ALIAS="${2:-${APP_NAME}}"
 
-GITEA_URL="${GITEA_URL:-https://gitea.alexlebens.dev/api/packages/alexlebens/terraform/state/s3-buckets}"
-GITEA_TOKEN="${GITEA_TOKEN:-}"
+GITLAB_STATE_URL="${GITLAB_STATE_URL:-https://gitlab.alexlebens.dev/api/v4/projects/44/terraform/state/s3-buckets}"
+GITLAB_TOKEN="${GITLAB_TOKEN:-${TF_HTTP_PASSWORD:-}}"
 GARAGE_A_TOKEN="${GARAGE_A_TOKEN:-}"
 GARAGE_C_TOKEN="${GARAGE_C_TOKEN:-}"
 BAO_TOKEN="${BAO_TOKEN:-}"
@@ -66,14 +66,8 @@ bao_kv_get() {
   fi
 }
 
-# Auto-discover Gitea token from OpenBao if available and unset
-if [ -z "${GITEA_TOKEN}" ] && command -v kubectl >/dev/null 2>&1; then
-  echo ">> Fetching Gitea token from OpenBao..."
-  GITEA_TOKEN=$(bao_kv_get GIT_TOKEN secret/cl01tl/gitea/actions/secrets)
-fi
-
-if [ -z "${GITEA_TOKEN}" ]; then
-  echo "Error: GITEA_TOKEN environment variable is not set and could not be retrieved from OpenBao." >&2
+if [ -z "${GITLAB_TOKEN}" ]; then
+  echo "Error: GITLAB_TOKEN (a GitLab token with api scope) or TF_HTTP_PASSWORD must be set." >&2
   exit 1
 fi
 
@@ -154,13 +148,13 @@ STATE_FILE="${TMP_DIR}/state.json"
 NEW_STATE="${TMP_DIR}/state_new.json"
 
 # Download remote state
-echo ">> Fetching OpenTofu remote state from Gitea..."
+echo ">> Fetching OpenTofu remote state from GitLab..."
 HTTP_CODE=$(curl -sk -w "%{http_code}" -o "${STATE_FILE}" \
-  -H "Authorization: token ${GITEA_TOKEN}" \
-  "${GITEA_URL}")
+  -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+  "${GITLAB_STATE_URL}")
 
 if [ "${HTTP_CODE}" != "200" ]; then
-  echo "Error: Failed to fetch state from Gitea (HTTP ${HTTP_CODE})." >&2
+  echo "Error: Failed to fetch state from GitLab (HTTP ${HTTP_CODE})." >&2
   exit 1
 fi
 
@@ -234,7 +228,7 @@ inject_tier "a_ps02sn" "${GARAGE_A_ID}"
 inject_tier "b_cl01tl" "${GARAGE_B_ID}"
 inject_tier "c_ps10rp" "${GARAGE_C_ID}"
 
-# Push state back to Gitea
+# Push state back to GitLab
 if cmp -s "${STATE_FILE}" "${NEW_STATE}"; then
   echo ">> No state modifications were needed. All resources are already up to date in remote state."
   echo "==================================================================="
@@ -243,17 +237,17 @@ if cmp -s "${STATE_FILE}" "${NEW_STATE}"; then
   exit 0
 fi
 
-echo ">> Uploading updated state to Gitea..."
+echo ">> Uploading updated state to GitLab..."
 PUSH_CODE=$(curl -sk -w "%{http_code}" -o "${TMP_DIR}/push_out.txt" -X POST \
-  -H "Authorization: token ${GITEA_TOKEN}" \
+  -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
   -H "Content-Type: application/json" \
   --data-binary "@${NEW_STATE}" \
-  "${GITEA_URL}")
+  "${GITLAB_STATE_URL}")
 
 if [ "${PUSH_CODE}" = "200" ] || [ "${PUSH_CODE}" = "201" ] || [ "${PUSH_CODE}" = "204" ]; then
-  echo ">> Successfully synchronized state with Gitea."
+  echo ">> Successfully synchronized state with GitLab."
 else
-  echo "Error: Failed to push state to Gitea (HTTP ${PUSH_CODE}):" >&2
+  echo "Error: Failed to push state to GitLab (HTTP ${PUSH_CODE}):" >&2
   cat "${TMP_DIR}/push_out.txt" >&2
   exit 1
 fi
