@@ -159,3 +159,53 @@ def test_main_no_changes_writes_empty_outputs(
     assert "changes-detected=false" in content
     assert "mr-op=none" in content
     assert os.path.exists(gh_out)
+
+
+def test_main_ignores_changes_outside_add_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir = tmp_path / "repo"
+    (repo_dir / "clusters").mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.invalid"], cwd=repo_dir, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo_dir, check=True)
+    (repo_dir / "clusters" / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
+
+    cache_file = repo_dir / ".cache" / "mise" / "tool"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_text("cached\n", encoding="utf-8")
+
+    gh_out = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mr",
+            "--work-dir",
+            str(repo_dir),
+            "--add-path",
+            "clusters",
+            "--head-branch",
+            "auto/update",
+            "--token",
+            TOKEN,
+            "--url",
+            GITLAB_URL,
+            "--project-id",
+            PROJECT_ID,
+            "--repo",
+            REPO,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        mr.main()
+    assert exc.value.code == 0
+    content = gh_out.read_text(encoding="utf-8")
+    assert "changes-detected=false" in content
+    assert "mr-op=none" in content
+    assert os.path.exists(gh_out)
