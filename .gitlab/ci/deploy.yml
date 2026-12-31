@@ -1,0 +1,103 @@
+sync-kargo-projects:
+  stage: deploy
+  resource_group: sync-kargo-projects
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes:
+        - "clusters/*/helm/**/*"
+        - ".mise/tasks/ci/sync-kargo-projects"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_SYNC_KARGO_PROJECTS == "true"'
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  before_script:
+    - !reference [.skip-if-stale-main, script]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - |
+      MANIFESTS_DIR="$(mktemp -d)"
+      trap 'rm -rf "${MANIFESTS_DIR}"' EXIT
+      AUTH_URL="http://oauth2:${GITLAB_TOKEN}@gitlab-webservice-default.gitlab:8181/${CI_PROJECT_PATH}.git"
+      git clone --branch manifests --single-branch --filter=blob:none "${AUTH_URL}" "${MANIFESTS_DIR}"
+      mise run ci:sync-kargo-projects \
+        --clusters-root clusters \
+        --output-dir "${MANIFESTS_DIR}/clusters/cl01tl/manifests/kargo-projects" \
+        --cluster all
+      cd "${MANIFESTS_DIR}"
+      git config user.name "gitlab-bot"
+      git config user.email "gitlab-bot@alexlebens.dev"
+      git add clusters/cl01tl/manifests/kargo-projects
+      if git diff --cached --quiet; then
+        echo "Kargo project manifests are already up to date."
+        exit 0
+      fi
+      git commit -m "chore(kargo): sync generated project and stage manifests"
+      git pull --rebase origin manifests
+      git push origin HEAD:manifests
+
+update-komodo-periphery:
+  stage: deploy
+  resource_group: update-komodo-periphery
+  environment:
+    name: komodo-periphery
+  needs:
+    - job: detect-periphery
+      artifacts: true
+  id_tokens:
+    OPENBAO_ID_TOKEN:
+      aud: https://bao.alexlebens.dev
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes:
+        - "hosts/*/komodo-periphery/**/*"
+        - "clusters/cl01tl/helm/komodo/**/*"
+        - ".mise/tasks/host/**/*"
+        - ".mise/lib/remote-*.sh"
+        - ".mise/tasks/ci/detect-periphery"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_UPDATE_PERIPHERY == "true"'
+  cache:
+    - !reference [.cache, mise]
+  before_script:
+    - !reference [.skip-if-stale-main, script]
+  script:
+    - |
+      if [ -z "${COMPOSE_HOSTS:-}" ]; then
+        echo "No Komodo Periphery compose hosts affected."
+        exit 0
+      fi
+      mise install
+      for host in ${COMPOSE_HOSTS}; do
+        case "${host}" in
+          ps10rp)
+            HOST_ADDR="${HOST_PS10RP}"
+            PORT="${SSH_PORT:-22}"
+            REPO_DIR="/mnt/data/infrastructure"
+            ;;
+          ps02sn)
+            HOST_ADDR="${HOST_PS02SN}"
+            PORT="${SSH_PORT:-22}"
+            REPO_DIR="/volume1/docker/infrastructure"
+            ;;
+          pd05wd)
+            HOST_ADDR="${HOST_PD05WD}"
+            PORT="${SSH_PORT_PD05WD:-22222}"
+            REPO_DIR="/home/alexlebens/projects/infrastructure"
+            ;;
+          *)
+            echo "Skipping unknown host: ${host}"
+            continue
+            ;;
+        esac
+        SSH_USER="${SSH_USER}" mise run ci:ssh-cert
+        mise run host:deploy-compose \
+          --host "${HOST_ADDR}" \
+          --user "${SSH_USER}" \
+          --port "${PORT}" \
+          --repo-dir "${REPO_DIR}" \
+          --service-path "hosts/${host}/komodo-periphery"
+      done

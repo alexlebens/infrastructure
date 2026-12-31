@@ -1,0 +1,106 @@
+warm-cache:
+  stage: detect
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "mise.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes:
+        - "mise.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $WARM_CACHE == "true"'
+  cache:
+    - !reference [.cache, mise-push]
+    - !reference [.cache, uv-push]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+
+detect-helm:
+  stage: detect
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, helm]
+  variables:
+    GIT_DEPTH: "0"
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - git fetch origin "${CI_DEFAULT_BRANCH}"
+    - >-
+      mise run ci:detect-helm --all-clusters --base-branch "origin/${CI_DEFAULT_BRANCH}" --event-name
+      merge_request_event --output helm.env
+  artifacts:
+    reports:
+      dotenv: helm.env
+    expire_in: 1 hour
+
+detect-docker:
+  stage: detect
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "hosts/**/*"
+        - ".mise/tasks/check/docker"
+        - ".mise/tasks/ci/detect-docker"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_DOCKER_TEST == "true"'
+  variables:
+    GIT_DEPTH: "0"
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - |
+      if [ "${CI_PIPELINE_SOURCE}" = "web" ]; then
+        mise run ci:detect-docker --all --output docker.env
+      else
+        git fetch origin "${CI_DEFAULT_BRANCH}"
+        mise run ci:detect-docker --base-branch "origin/${CI_DEFAULT_BRANCH}" --event-name merge_request_event --output docker.env
+      fi
+  artifacts:
+    reports:
+      dotenv: docker.env
+    expire_in: 1 hour
+
+detect-periphery:
+  stage: detect
+  interruptible: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes:
+        - "hosts/*/komodo-periphery/**/*"
+        - "clusters/cl01tl/helm/komodo/**/*"
+        - ".mise/tasks/host/**/*"
+        - ".mise/lib/remote-*.sh"
+        - ".mise/tasks/ci/detect-periphery"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_UPDATE_PERIPHERY == "true"'
+  variables:
+    GIT_DEPTH: "0"
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - |
+      if [ "${CI_PIPELINE_SOURCE}" = "web" ]; then
+        echo "UPDATE_SYSTEMD=true" > periphery.env
+        echo "COMPOSE_HOSTS=ps10rp ps02sn pd05wd" >> periphery.env
+      else
+        mise run ci:detect-periphery --event-name push --event-before "${CI_COMMIT_BEFORE_SHA}" --output periphery.env
+      fi
+  artifacts:
+    reports:
+      dotenv: periphery.env
+    expire_in: 1 hour

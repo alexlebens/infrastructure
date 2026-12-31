@@ -1,0 +1,203 @@
+prettier:
+  stage: test
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - mise run check:prettier
+
+lint-ci:
+  stage: test
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      changes:
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - mise run check:workflows
+
+test-mise:
+  stage: test
+  interruptible: true
+  needs: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - ".mise/**/*"
+        - "mise.toml"
+        - "pyproject.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      changes:
+        - ".mise/**/*"
+        - "mise.toml"
+        - "pyproject.toml"
+        - "uv.lock"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  before_script:
+    - git clone --depth 1 https://github.com/bats-core/bats-support.git .mise/tests/bash/test_helper/bats-support
+    - git clone --depth 1 https://github.com/bats-core/bats-assert.git .mise/tests/bash/test_helper/bats-assert
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - mise run test
+
+test-renovate:
+  stage: test
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "renovate.json"
+        - ".pre-commit-config.yaml"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      changes:
+        - "renovate.json"
+        - ".pre-commit-config.yaml"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+  image:
+    name: ghcr.io/renovatebot/renovate:45
+    entrypoint: [""]
+  script:
+    - renovate-config-validator --strict renovate.json
+
+test-talos:
+  stage: test
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "clusters/*/talos/**/*"
+        - "talos/**/*"
+        - ".mise/tasks/check/talos"
+        - ".mise/tasks/talos/**/*"
+        - ".mise/lib/talos.sh"
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - mise install
+    - mise run check:talos
+
+test-tofu:
+  stage: test
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "tofu/**/*"
+        - ".mise/tasks/check/tofu"
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, tofu-plugins]
+  script:
+    - mise install
+    - mise run check:tofu
+
+test-chart:
+  stage: test
+  interruptible: true
+  needs:
+    - job: detect-helm
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, helm]
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - mise run ci:test-chart
+
+test-chart-scripts:
+  stage: test
+  interruptible: true
+  needs:
+    - job: detect-helm
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, helm]
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - |
+      if [ -z "${SCRIPT_CHARTS:-}" ]; then
+        echo "No changed charts with scripts/tests."
+        exit 0
+      fi
+      mise install
+      for target in ${SCRIPT_CHARTS}; do
+        CLUSTER="${target%%/*}"
+        CHART="${target#*/}"
+        CHART_DIR="clusters/${CLUSTER}/helm/${CHART}"
+        if [ -d "${CHART_DIR}/scripts" ]; then
+          shopt -s nullglob
+          sh_files=("${CHART_DIR}/scripts/"*.sh)
+          py_files=("${CHART_DIR}/scripts/"*.py)
+          shopt -u nullglob
+          if [ ${#sh_files[@]} -gt 0 ]; then
+            mise x -- shellcheck "${sh_files[@]}"
+          fi
+          if [ ${#py_files[@]} -gt 0 ]; then
+            mise x -- ruff check "${py_files[@]}"
+          fi
+        fi
+        if [ -d "${CHART_DIR}/tests" ] && ls "${CHART_DIR}/tests"/*.bats >/dev/null 2>&1; then
+          mise x -- bats --recursive "${CHART_DIR}/tests/"
+        fi
+      done
+
+test-docker:
+  stage: test
+  interruptible: true
+  needs:
+    - job: detect-docker
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "hosts/**/*"
+        - ".mise/tasks/check/docker"
+        - ".mise/tasks/ci/detect-docker"
+        - ".gitlab-ci.yml"
+        - ".gitlab/ci/**/*"
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_DOCKER_TEST == "true"'
+  cache:
+    - !reference [.cache, mise]
+  script:
+    - |
+      if [ -z "${COMPOSE_DIRS:-}" ]; then
+        echo "No changed Docker Compose directories."
+        exit 0
+      fi
+      mise install
+      for dir in ${COMPOSE_DIRS}; do
+        mise run check:docker "${dir}"
+      done
