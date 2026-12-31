@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Validate .gitlab-ci.yml syntax with yq"
+#MISE description="Validate GitLab CI configuration (CI Lint API in CI, yq syntax check locally)"
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
@@ -7,26 +7,68 @@ REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel
 # shellcheck source=../../lib/log.sh
 source "${REPO_ROOT}/.mise/lib/log.sh"
 
-CI_FILE="${REPO_ROOT}/.gitlab-ci.yml"
+REF="${CI_COMMIT_SHA:-}"
+MODE="auto"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
-      echo "Usage: mise run check:workflows"
-      echo "Validates .gitlab-ci.yml YAML syntax using yq."
+      echo "Usage: mise run check:workflows [--static] [--ref <sha|branch>]"
+      echo "Validates the GitLab CI configuration."
+      echo "  Default: when GITLAB_TOKEN, GITLAB_API_URL and CI_PROJECT_ID are set, lints the committed"
+      echo "           configuration with the GitLab CI Lint API (resolves includes, components and !reference)."
+      echo "           Otherwise falls back to a YAML syntax check of .gitlab-ci.yml and .gitlab/ci/*.yml with yq."
+      echo "  --static Force the local yq syntax check."
+      echo "  --ref    Commit or branch to lint with the API (default: \$CI_COMMIT_SHA)."
       exit 0
       ;;
-    *)
-      CI_FILE="$1"
+    --static)
+      MODE="static"
       shift
+      ;;
+    --ref)
+      REF="${2:?--ref requires a value}"
+      shift 2
+      ;;
+    *)
+      log_fatal "Unknown argument: $1"
       ;;
   esac
 done
 
-if [ ! -f "${CI_FILE}" ]; then
-  log_fatal "CI configuration file not found: ${CI_FILE}"
-fi
+lint_api() {
+  local url="${GITLAB_API_URL%/}/projects/${CI_PROJECT_ID}/ci/lint?dry_run=false"
+  [ -n "${REF}" ] && url="${url}&content_ref=${REF}"
 
-log_step "Validating YAML syntax for ${CI_FILE}"
-yq eval '.' "${CI_FILE}" >/dev/null
-log_success "${CI_FILE} syntax is valid!"
+  log_step "Linting committed CI configuration with the GitLab CI Lint API (ref: ${REF:-default branch})"
+  local response
+  response="$(curl -fsS --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "${url}")"
+
+  jq -r '.warnings[]? | "warning: " + .' <<<"${response}" >&2
+  if [ "$(jq -r '.valid' <<<"${response}")" != "true" ]; then
+    jq -r '.errors[]? | "error: " + .' <<<"${response}" >&2
+    log_fatal "GitLab CI configuration is invalid."
+  fi
+  log_success "GitLab CI configuration is valid!"
+}
+
+lint_static() {
+  local files=("${REPO_ROOT}/.gitlab-ci.yml")
+  local f
+  for f in "${REPO_ROOT}"/.gitlab/ci/*.yml; do
+    [ -f "${f}" ] && files+=("${f}")
+  done
+
+  for f in "${files[@]}"; do
+    [ -f "${f}" ] || log_fatal "CI configuration file not found: ${f}"
+    log_step "Validating YAML syntax for ${f}"
+    yq eval '.' "${f}" >/dev/null
+  done
+  log_success "CI configuration YAML syntax is valid (includes, components and !reference are not resolved locally)."
+}
+
+if [ "${MODE}" = "auto" ] && [ -n "${GITLAB_TOKEN:-}" ] && [ -n "${GITLAB_API_URL:-}" ] && [ -n "${CI_PROJECT_ID:-}" ]; then
+  lint_api
+else
+  lint_static
+fi
