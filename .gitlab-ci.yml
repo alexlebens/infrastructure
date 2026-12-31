@@ -724,23 +724,30 @@ sync-kargo-api-versions:
     - mise install
     - mise x -- uv sync --frozen
     - |
+      agent_kubeconfig="${KUBECONFIG:-}"
       for cluster_dir in clusters/*; do
         [ -d "${cluster_dir}/helm" ] || continue
         cluster="$(basename "${cluster_dir}")"
         cluster_upper="$(echo "${cluster}" | tr '[:lower:]' '[:upper:]')"
+        agent_context="homelab/infrastructure:${cluster}"
         kc_var="KUBECONFIG_${cluster_upper}"
         kc_val="${!kc_var:-}"
-        if [ -z "${kc_val}" ]; then
-          echo ">> Skipping ${cluster}: ${kc_var} not set."
-          continue
-        fi
-        if [ -f "${kc_val}" ]; then
-          export KUBECONFIG="${kc_val}"
+        unset KUBE_CONTEXT || true
+        if [ -n "${agent_kubeconfig}" ] && grep -Fxq "${agent_context}" < <(KUBECONFIG="${agent_kubeconfig}" kubectl config get-contexts -o name 2>/dev/null); then
+          export KUBECONFIG="${agent_kubeconfig}"
+          export KUBE_CONTEXT="${agent_context}"
+        elif [ -n "${kc_val}" ]; then
+          if [ -f "${kc_val}" ]; then
+            export KUBECONFIG="${kc_val}"
+          else
+            kc_tmp="$(mktemp)"
+            printf '%s\n' "${kc_val}" > "${kc_tmp}"
+            chmod 600 "${kc_tmp}"
+            export KUBECONFIG="${kc_tmp}"
+          fi
         else
-          kc_tmp="$(mktemp)"
-          printf '%s\n' "${kc_val}" > "${kc_tmp}"
-          chmod 600 "${kc_tmp}"
-          export KUBECONFIG="${kc_tmp}"
+          echo ">> Skipping ${cluster}: neither ${agent_context} nor ${kc_var} available."
+          continue
         fi
         mise run kube:sync-kargo-api-versions --cluster "${cluster}"
       done
