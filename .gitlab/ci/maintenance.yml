@@ -1,0 +1,94 @@
+sync-kargo-api-versions:
+  stage: maintenance
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "sync-kargo-api-versions"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_SYNC_KARGO_API_VERSIONS == "true"'
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - |
+      agent_kubeconfig="${KUBECONFIG:-}"
+      for cluster_dir in clusters/*; do
+        [ -d "${cluster_dir}/helm" ] || continue
+        cluster="$(basename "${cluster_dir}")"
+        cluster_upper="$(echo "${cluster}" | tr '[:lower:]' '[:upper:]')"
+        agent_context="homelab/infrastructure:${cluster}"
+        kc_var="KUBECONFIG_${cluster_upper}"
+        kc_val="${!kc_var:-}"
+        unset KUBE_CONTEXT || true
+        if [ -n "${agent_kubeconfig}" ] && grep -Fxq "${agent_context}" < <(KUBECONFIG="${agent_kubeconfig}" kubectl config get-contexts -o name 2>/dev/null); then
+          export KUBECONFIG="${agent_kubeconfig}"
+          export KUBE_CONTEXT="${agent_context}"
+        elif [ -n "${kc_val}" ]; then
+          if [ -f "${kc_val}" ]; then
+            export KUBECONFIG="${kc_val}"
+          else
+            kc_tmp="$(mktemp)"
+            printf '%s\n' "${kc_val}" > "${kc_tmp}"
+            chmod 600 "${kc_tmp}"
+            export KUBECONFIG="${kc_tmp}"
+          fi
+        else
+          echo ">> Skipping ${cluster}: neither ${agent_context} nor ${kc_var} available."
+          continue
+        fi
+        mise run kube:sync-kargo-api-versions --cluster "${cluster}"
+      done
+      mise run ci:mr \
+        --add-path "clusters" \
+        --head-branch "auto/sync-kargo-api-versions" \
+        --title "chore(kargo): sync cluster API versions" \
+        --commit-msg "chore(kargo): sync cluster API versions" \
+        --labels "Automated"
+
+rebalance-backup-schedules:
+  stage: maintenance
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "rebalance-backup-schedules"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_REBALANCE_BACKUPS == "true"'
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - mise run app:rebalance-backups
+    - >-
+      mise run ci:mr --add-path "clusters" --head-branch "auto/rebalance-backup-schedules" --title "chore(backups):
+      rebalance backup schedules" --commit-msg "chore(backups): rebalance backup schedules" --labels "Automated"
+
+prune-branches:
+  stage: maintenance
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "prune-branches"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_PRUNE_BRANCHES == "true"'
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, uv]
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - mise run ci:prune-branches
+
+renovate:
+  stage: renovate
+  resource_group: renovate
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "renovate"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+  image:
+    name: ghcr.io/renovatebot/renovate:45
+    entrypoint: [""]
+  variables:
+    RENOVATE_PLATFORM: "gitlab"
+    RENOVATE_ENDPOINT: "http://gitlab-webservice-default.gitlab:8181/api/v4"
+    RENOVATE_REPOSITORIES: "${CI_PROJECT_PATH}"
+    RENOVATE_GIT_AUTHOR: "Renovate Bot <renovate-bot@alexlebens.dev>"
+    RENOVATE_INTERNAL_HOST_ACCESS: "allow"
+    RENOVATE_REGISTRY_ALIASES: '{"dhi.io": "dhi.io"}'
+    RENOVATE_HOST_RULES: '[{"matchHost":"dhi.io","hostType":"docker","username":"${RENOVATE_DHI_USER}","password":"${RENOVATE_DHI_TOKEN}"}]'
+  script:
+    - renovate

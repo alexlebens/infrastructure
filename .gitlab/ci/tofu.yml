@@ -1,0 +1,106 @@
+# ==============================================================================
+# OpenTofu plan (merge requests) and apply (default branch)
+# Each root under tofu/ gets a plan and apply job from the shared bases below.
+# ==============================================================================
+
+.tofu:
+  id_tokens:
+    OPENBAO_ID_TOKEN:
+      aud: https://bao.alexlebens.dev
+  variables:
+    TF_HTTP_USERNAME: "gitlab-ci-token"
+    TF_HTTP_PASSWORD: "${CI_JOB_TOKEN}"
+  cache:
+    - !reference [.cache, mise]
+    - !reference [.cache, tofu-plugins]
+  before_script:
+    - mise install
+    - mise run tofu:fetch-secrets --output /tmp/openbao.env
+    - source /tmp/openbao.env && rm -f /tmp/openbao.env
+    - mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+    - mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" init -reconfigure
+
+.tofu-plan:
+  extends: .tofu
+  stage: plan
+  interruptible: true
+  script:
+    - mise run tofu:plan --dir "tofu/${TOFU_ROOT}"
+
+.tofu-apply:
+  extends: .tofu
+  stage: apply
+  interruptible: false
+  resource_group: "tofu-${TOFU_ROOT}"
+  environment:
+    name: "tofu/${TOFU_ROOT}"
+  before_script:
+    - !reference [.skip-if-stale-main, script]
+    - !reference [.tofu, before_script]
+  script:
+    - mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" apply -auto-approve
+
+# ------------------------------------------------------------------------------
+# buckets
+# ------------------------------------------------------------------------------
+
+tofu-buckets-plan:
+  extends: .tofu-plan
+  variables:
+    TOFU_ROOT: buckets
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, tofu-buckets]
+
+tofu-buckets-apply:
+  extends: .tofu-apply
+  variables:
+    TOFU_ROOT: buckets
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes: !reference [.changes, tofu-buckets]
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_APPLY == "buckets" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# ------------------------------------------------------------------------------
+# harbor
+# ------------------------------------------------------------------------------
+
+tofu-harbor-plan:
+  extends: .tofu-plan
+  variables:
+    TOFU_ROOT: harbor
+    TF_VAR_harbor_url: "https://${HARBOR_HOST}"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, tofu-harbor]
+
+tofu-harbor-apply:
+  extends: .tofu-apply
+  variables:
+    TOFU_ROOT: harbor
+    TF_VAR_harbor_url: "https://${HARBOR_HOST}"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes: !reference [.changes, tofu-harbor]
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_APPLY == "harbor" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# ------------------------------------------------------------------------------
+# unifi
+# ------------------------------------------------------------------------------
+
+tofu-unifi-plan:
+  extends: .tofu-plan
+  variables:
+    TOFU_ROOT: unifi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.changes, tofu-unifi]
+
+tofu-unifi-apply:
+  extends: .tofu-apply
+  variables:
+    TOFU_ROOT: unifi
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+      changes: !reference [.changes, tofu-unifi]
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_APPLY == "unifi" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
