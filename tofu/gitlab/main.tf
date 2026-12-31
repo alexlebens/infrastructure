@@ -38,10 +38,10 @@ resource "gitlab_project" "this" {
 # ------------------------------------------------------------------------------
 
 import {
-  for_each = { for k, v in local.group_labels : k => v if try(v.import, false) }
+  for_each = { for k, v in local.group_labels : k => v if try(v.import_id, null) != null }
 
   to = gitlab_group_label.this[each.key]
-  id = "${local.group_id}:${each.key}"
+  id = "${local.group_id}:${each.value.import_id}"
 }
 
 resource "gitlab_group_label" "this" {

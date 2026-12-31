@@ -58,108 +58,108 @@ locals {
   # Keys are the label names. Fields:
   #   color        6-digit hex color (e.g. "#3498db")
   #   description  Optional label description
-  #   import       Set true to import an existing label into state
+  #   import_id    Optional existing numeric label ID to import into state
   # ==============================================================================
   group_labels = {
     "Archived" = {
       color       = "#7f8c8d"
       description = "Archived or superseded items"
-      import      = true
+      import_id   = 40
     }
     "Automated" = {
       color       = "#1f78d1"
       description = "Automated CI updates and maintenance"
-      import      = true
+      import_id   = 54
     }
     "Backlog" = {
       color       = "#bdc3c7"
       description = "Queued work not yet started"
-      import      = true
+      import_id   = 44
     }
     "Deploy" = {
       color       = "#e67e22"
       description = "Deployment-related changes"
-      import      = true
+      import_id   = 53
     }
     "Done" = {
       color       = "#2ecc71"
       description = "Completed work"
-      import      = true
+      import_id   = 41
     }
     "In Progress" = {
       color       = "#3498db"
       description = "Work currently underway"
-      import      = true
+      import_id   = 42
     }
     "In Review" = {
       color       = "#9b59b6"
       description = "Ready for or undergoing review"
-      import      = true
+      import_id   = 43
     }
     "Priority" = {
       color       = "#e74c3c"
       description = "High-priority item"
-      import      = true
+      import_id   = 45
     }
     "Renovate" = {
       color       = "#00b140"
       description = "Automated dependency updates from Renovate"
-      import      = true
+      import_id   = 35
     }
     "automerge" = {
       color       = "#16a085"
       description = "Eligible for automatic merge when pipeline succeeds"
-      import      = true
+      import_id   = 36
     }
     "chart" = {
       color       = "#0f1689"
       description = "Helm chart updates"
-      import      = true
+      import_id   = 46
     }
     "dependency" = {
       color       = "#0366d6"
       description = "General dependency updates"
-      import      = true
+      import_id   = 37
     }
     "docker" = {
       color       = "#2496ed"
       description = "Container image and Dockerfile updates"
-      import      = true
+      import_id   = 38
     }
     "github-releases" = {
       color       = "#24292e"
       description = "GitHub release version updates"
-      import      = true
+      import_id   = 49
     }
     "github-tags" = {
       color       = "#586069"
       description = "GitHub tag version updates"
-      import      = true
+      import_id   = 50
     }
     "image" = {
       color       = "#1d76db"
       description = "Container image updates"
-      import      = true
+      import_id   = 47
     }
     "npm" = {
       color       = "#cb3837"
       description = "Node.js / npm dependency updates"
-      import      = true
+      import_id   = 39
     }
     "pypi" = {
       color       = "#3775a9"
       description = "Python / PyPI dependency updates"
-      import      = true
+      import_id   = 51
     }
     "terraform-provider" = {
       color       = "#7b42bc"
       description = "OpenTofu / Terraform provider updates"
-      import      = true
+      import_id   = 52
     }
     "tools" = {
       color       = "#6c757d"
       description = "CLI and mise toolchain updates"
-      import      = true
+      import_id   = 48
     }
   }
 
