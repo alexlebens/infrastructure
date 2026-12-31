@@ -1,0 +1,337 @@
+---
+# Source: gitlab-agent/charts/gitlab-agent/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitlab-agent
+  labels:
+    helm.sh/chart: gitlab-agent-2.34.0
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/version: "v19.6.0"
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: gitlab-agent/templates/service-account.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ci-dryrun
+  namespace: gitlab-agent
+  labels:
+    app.kubernetes.io/name: ci-dryrun
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+automountServiceAccountToken: false
+---
+# Source: gitlab-agent/templates/cluster-role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ci-dryrun
+  labels:
+    app.kubernetes.io/name: ci-dryrun
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: ci-dryrun
+    namespace: gitlab-agent
+---
+# Source: gitlab-agent/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitlab-agent-impersonate-ci-dryrun
+  namespace: gitlab-agent
+  labels:
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["ci-dryrun"]
+    verbs: ["impersonate"]
+---
+# Source: gitlab-agent/templates/role-binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitlab-agent-impersonate-ci-dryrun
+  namespace: gitlab-agent
+  labels:
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitlab-agent-impersonate-ci-dryrun
+subjects:
+  - kind: ServiceAccount
+    name: gitlab-agent
+    namespace: gitlab-agent
+---
+# Source: gitlab-agent/charts/gitlab-agent/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-agent-service
+  labels:
+    helm.sh/chart: gitlab-agent-2.34.0
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/version: "v19.6.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: observability
+      protocol: TCP
+      name: tcp-gitlab-agent-observability
+  selector:
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+---
+# Source: gitlab-agent/charts/gitlab-agent/templates/servicemonitor.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-agent-observability
+  namespace: "gitlab-agent"
+  labels:
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      protocol: TCP
+      name: observability
+  selector:
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+---
+# Source: gitlab-agent/charts/gitlab-agent/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # NOTE: the `-v1` suffix was introduced as an epoch version to be able
+  # to gracefully recreate the deployment in case there is no upgrade
+  # path otherwise, e.g. when changing an immutable field.
+  # see https://gitlab.com/gitlab-org/charts/gitlab-agent/-/issues/38 for ctx
+  name: gitlab-agent-v2
+  labels:
+    helm.sh/chart: gitlab-agent-2.34.0
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/version: "v19.6.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitlab-agent
+      app.kubernetes.io/instance: gitlab-agent
+  template:
+    metadata:
+      annotations:        
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+        prometheus.io/scrape: "true"
+      labels:
+        app.kubernetes.io/instance: gitlab-agent
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: gitlab-agent
+        app.kubernetes.io/version: v19.6.0
+        helm.sh/chart: gitlab-agent-2.34.0
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: gitlab-agent
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitlab-agent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+          image: registry.gitlab.com/gitlab-org/cluster-integration/gitlab-agent/agentk:v19.6.0
+          imagePullPolicy: IfNotPresent
+          terminationMessagePolicy: FallbackToLogsOnError
+          args:
+            - --token-file=/etc/agentk/secrets/token
+            - --kas-address=wss://kas.alexlebens.dev
+          ports:
+            - name: observability
+              containerPort: 8080
+              protocol: TCP
+            - containerPort: 8082
+              name: api
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+               fieldRef:
+                 fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: GITLAB_AGENT_TELEMETRY_installation_method
+              value: helm-chart
+            - name: GITLAB_AGENT_TELEMETRY_helm_chart_version
+              value: 2.34.0
+            - name: SERVICE_ACCOUNT_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
+            - name: OCS_ENABLED
+              value: "false"
+          volumeMounts:
+            - name: service-account-token-volume
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: secret-volume
+              mountPath: /etc/agentk/secrets
+              readOnly: true
+      volumes:
+        - name: service-account-token-volume
+          projected:
+            defaultMode: 0444
+            sources:
+            - configMap:
+                name: kube-root-ca.crt
+            - downwardAPI:
+                items:
+                - fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.namespace
+                  path: namespace
+            - serviceAccountToken:
+                expirationSeconds: 3600
+                path: token
+        - name: secret-volume
+          secret:
+            defaultMode: 0444
+            secretName: gitlab-agent-token
+---
+# Source: gitlab-agent/templates/external-secret.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: gitlab-agent-token
+  namespace: gitlab-agent
+  labels:
+    app.kubernetes.io/name: gitlab-agent-token
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  data:
+    - secretKey: token
+      remoteRef:
+        key: /cl01tl/gitlab-agent/token
+        property: token
+---
+# Source: gitlab-agent/charts/gitlab-agent/templates/servicemonitor.yaml
+apiVersion: "monitoring.coreos.com/v1"
+kind: ServiceMonitor
+metadata:
+  labels:
+    helm.sh/chart: gitlab-agent-2.34.0
+    app.kubernetes.io/name: gitlab-agent
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/version: "v19.6.0"
+    app.kubernetes.io/managed-by: Helm
+  name: gitlab-agent-observability
+  namespace: "gitlab-agent"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitlab-agent
+      app.kubernetes.io/instance: gitlab-agent
+  namespaceSelector:
+    matchNames:
+    - "gitlab-agent"
+  endpoints:
+  - port: observability
+    interval: 30s
+    scrapeTimeout: 25s
+---
+# Source: gitlab-agent/templates/validating-admission-policy.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ci-dryrun-only
+  labels:
+    app.kubernetes.io/name: ci-dryrun
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
+        resources: ["*"]
+  matchConditions:
+    - name: is-ci-dryrun
+      expression: "request.userInfo.username == 'system:serviceaccount:gitlab-agent:ci-dryrun'"
+  validations:
+    - expression: "has(request.dryRun) && request.dryRun"
+      message: "ci-dryrun is restricted to server-side dry-run requests only"
+---
+# Source: gitlab-agent/templates/validating-admission-policy-binding.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ci-dryrun-only
+  labels:
+    app.kubernetes.io/name: ci-dryrun
+    app.kubernetes.io/instance: gitlab-agent
+    app.kubernetes.io/part-of: gitlab-agent
+spec:
+  policyName: ci-dryrun-only
+  validationActions:
+    - Deny
