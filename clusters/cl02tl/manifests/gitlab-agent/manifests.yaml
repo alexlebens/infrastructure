@@ -11,18 +11,6 @@ metadata:
     app.kubernetes.io/version: "v19.6.0"
     app.kubernetes.io/managed-by: Helm
 ---
-# Source: gitlab-agent/templates/service-account.yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: ci-dryrun
-  namespace: gitlab-agent
-  labels:
-    app.kubernetes.io/name: ci-dryrun
-    app.kubernetes.io/instance: gitlab-agent
-    app.kubernetes.io/part-of: gitlab-agent
-automountServiceAccountToken: false
----
 # Source: gitlab-agent/templates/cluster-role-binding.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -36,41 +24,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: cluster-admin
-subjects:
-  - kind: ServiceAccount
-    name: ci-dryrun
-    namespace: gitlab-agent
----
-# Source: gitlab-agent/templates/role.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: gitlab-agent-impersonate-ci-dryrun
-  namespace: gitlab-agent
-  labels:
-    app.kubernetes.io/name: gitlab-agent
-    app.kubernetes.io/instance: gitlab-agent
-    app.kubernetes.io/part-of: gitlab-agent
-rules:
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    resourceNames: ["ci-dryrun"]
-    verbs: ["impersonate"]
----
-# Source: gitlab-agent/templates/role-binding.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: gitlab-agent-impersonate-ci-dryrun
-  namespace: gitlab-agent
-  labels:
-    app.kubernetes.io/name: gitlab-agent
-    app.kubernetes.io/instance: gitlab-agent
-    app.kubernetes.io/part-of: gitlab-agent
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: gitlab-agent-impersonate-ci-dryrun
 subjects:
   - kind: ServiceAccount
     name: gitlab-agent
@@ -272,11 +225,13 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
         resources: ["*"]
   matchConditions:
-    - name: is-ci-dryrun
-      expression: "request.userInfo.username == 'system:serviceaccount:gitlab-agent:ci-dryrun'"
+    - name: is-gitlab-agent
+      expression: "request.userInfo.username == 'system:serviceaccount:gitlab-agent:gitlab-agent'"
+    - name: exclude-agent-leases
+      expression: "!(request.namespace == 'gitlab-agent' && request.resource.group == 'coordination.k8s.io' && request.resource.resource == 'leases' && request.name.startsWith('agent-'))"
   validations:
     - expression: "has(request.dryRun) && request.dryRun"
-      message: "ci-dryrun is restricted to server-side dry-run requests only"
+      message: "gitlab-agent is restricted to server-side dry-run requests only"
 ---
 # Source: gitlab-agent/templates/validating-admission-policy-binding.yaml
 apiVersion: admissionregistration.k8s.io/v1
