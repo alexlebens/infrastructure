@@ -164,3 +164,49 @@ setup() {
   assert_failure
   assert_output --partial "Unknown argument: extra-arg"
 }
+
+@test "tofu:plan: prints stderr errors after stdout warnings and prioritizes stderr in MR comment" {
+  local tofu_dir="${BATS_TEST_TMPDIR}/tofu/buckets"
+  export CURL_LOG="${BATS_TEST_TMPDIR}/curl.log"
+  mkdir -p "${tofu_dir}"
+
+  _stub tofu '
+for i in $(seq 1 55); do
+  echo "resource.example[$i]: Refreshing state..."
+done
+echo "Warning: Deprecated Resource"
+echo "Error: dial tcp 10.244.4.115:3903: i/o timeout" >&2
+exit 1
+'
+
+  _stub curl '
+method=GET
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift 2 ;;
+    -d) echo "$2" >> "${CURL_LOG}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "${method}" = "GET" ]; then
+  printf "[]"
+else
+  printf "{\"id\": 1}\n201"
+fi
+'
+
+  GITLAB_TOKEN="test" MR_IID="16" GITLAB_API_URL="http://gitlab.test/api/v4" PROJECT_ID="44" \
+    run "${MISE_TASKS_DIR}/tofu/plan" --dir "${tofu_dir}"
+  assert_failure 1
+
+  # Error from stderr must appear after stdout Warning in job output
+  local warn_line err_line
+  warn_line=$(printf '%s\n' "${output}" | grep -n "Warning: Deprecated Resource" | head -n 1 | cut -d: -f1)
+  err_line=$(printf '%s\n' "${output}" | grep -n "Error: dial tcp 10.244.4.115:3903: i/o timeout" | head -n 1 | cut -d: -f1)
+  [ -n "${warn_line}" ] && [ -n "${err_line}" ] && [ "${err_line}" -gt "${warn_line}" ]
+
+  # MR comment payload must contain the stderr error and not the stdout warning
+  run cat "${CURL_LOG}"
+  assert_output --partial "Error: dial tcp 10.244.4.115:3903: i/o timeout"
+  refute_output --partial "Warning: Deprecated Resource"
+}

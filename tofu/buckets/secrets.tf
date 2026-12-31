@@ -18,6 +18,8 @@ locals {
     d = "cs01bb"
   }
 
+  garage_tiers = { for t, id in local.s3_ids : t => id if t != "d" }
+
   # Only read volsync/restic/<id> for tiers that actually have a volsync bucket
   volsync_tiers = {
     for t, id in local.s3_ids : t => id
@@ -32,8 +34,8 @@ locals {
   }
 }
 
-data "vault_kv_secret_v2" "garage_token" {
-  for_each = { for t, id in local.s3_ids : t => id if t != "d" }
+ephemeral "vault_kv_secret_v2" "garage_token" {
+  for_each = local.garage_tiers
   mount    = "secret"
   name     = "${each.value}/garage/token"
 }
@@ -43,13 +45,13 @@ ephemeral "vault_kv_secret_v2" "b2_admin" {
   name  = "cs01bb/s3/keys/admin"
 }
 
-data "vault_kv_secret_v2" "restic" {
+ephemeral "vault_kv_secret_v2" "restic" {
   for_each = local.volsync_tiers
   mount    = "secret"
   name     = "volsync/restic/${each.value}"
 }
 
 locals {
-  garage_tokens   = { for t, d in data.vault_kv_secret_v2.garage_token : t => d.data["admin"] }
-  restic_password = { for t, d in data.vault_kv_secret_v2.restic : t => d.data["RESTIC_PASSWORD"] }
+  garage_tokens   = { for t, d in ephemeral.vault_kv_secret_v2.garage_token : t => d.data["admin"] }
+  restic_password = { for t, d in ephemeral.vault_kv_secret_v2.restic : t => d.data["RESTIC_PASSWORD"] }
 }
