@@ -89,7 +89,7 @@ locals {
       description = "High-priority item"
     }
     "Renovate" = {
-      color       = "#00b140"
+      color       = "#308be3"
       description = "Automated dependency updates from Renovate"
     }
     "automerge" = {

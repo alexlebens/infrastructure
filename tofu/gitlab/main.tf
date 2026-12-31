@@ -14,6 +14,7 @@ resource "gitlab_project" "this" {
   default_branch   = try(each.value.default_branch, null)
 
   # Merge request workflow
+  merge_method                                     = "rebase_merge"
   squash_option                                    = "default_on"
   only_allow_merge_if_pipeline_succeeds            = true
   remove_source_branch_after_merge                 = true
