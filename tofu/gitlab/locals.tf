@@ -231,12 +231,118 @@ locals {
       include_user_id   = true
     }
     "renovate-bot" = {
-      name              = "Renovate"
-      email             = "renovate-bot@alexlebens.dev"
-      access_level      = "maintainer"
-      scopes            = ["api", "read_repository", "write_repository"]
-      openbao_path      = "cl01tl/gitlab/users/renovate-bot"
-      openbao_token_key = "token"
+      name                  = "Renovate"
+      email                 = "renovate-bot@alexlebens.dev"
+      access_level          = "maintainer"
+      scopes                = ["api", "read_repository", "write_repository"]
+      openbao_path          = "cl01tl/gitlab/users/renovate-bot"
+      openbao_token_key     = "token"
+      gitlab_group_variable = "RENOVATE_TOKEN"
+    }
+  }
+
+  # ==============================================================================
+  # Group CI/CD Variables Synced from OpenBao (group: homelab)
+  #
+  # Keys are GitLab CI/CD variable names. Paths are relative to KV v2 mount
+  # "secret". Private LAN hostnames, SSH ports, and SSH_USER are kept in
+  # OpenBao because homelab/infrastructure is a public repository.
+  # ==============================================================================
+  group_variables_from_openbao = {
+    "ARGOCD_AUTH_TOKEN" = {
+      path   = "cl01tl/argocd/credentials/gitlab"
+      key    = "token"
+      masked = true
+    }
+    "ARGOCD_URL" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "ARGOCD_URL"
+      masked = false
+    }
+    "BAO_URL" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "BAO_URL"
+      masked = false
+    }
+    "DH_TOKEN" = {
+      path   = "dockerhub/tokens/gitlab"
+      key    = "DH_TOKEN"
+      masked = true
+    }
+    "DH_USERNAME" = {
+      path   = "dockerhub/tokens/gitlab"
+      key    = "DH_USERNAME"
+      masked = false
+    }
+    "HF_TOKEN" = {
+      path   = "huggingface/token"
+      key    = "gitlab-cl01tl"
+      masked = true
+    }
+    "HOST_PD05WD" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "HOST_PD05WD"
+      masked = false
+    }
+    "HOST_PS02SN" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "HOST_PS02SN"
+      masked = false
+    }
+    "HOST_PS10RP" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "HOST_PS10RP"
+      masked = false
+    }
+    "NTFY_CRED" = {
+      path   = "cl01tl/ntfy/users/cl01tl"
+      key    = "token"
+      masked = true
+    }
+    "NTFY_TOPIC" = {
+      path   = "cl01tl/ntfy/topics"
+      key    = "gitlab"
+      masked = false
+    }
+    "NTFY_URL" = {
+      path   = "cl01tl/ntfy/config"
+      key    = "internal-endpoint"
+      masked = false
+    }
+    "RENOVATE_DHI_TOKEN" = {
+      path   = "dockerhub/tokens/renovate"
+      key    = "RENOVATE_DHI_TOKEN"
+      masked = true
+    }
+    "RENOVATE_DHI_USER" = {
+      path   = "dockerhub/tokens/renovate"
+      key    = "RENOVATE_DHI_USER"
+      masked = false
+    }
+    "RENOVATE_GITHUB_COM_TOKEN" = {
+      path   = "github/cl01tl-gitlab-renovate"
+      key    = "token"
+      masked = true
+    }
+    "RENOVATE_REDIS_URL" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "RENOVATE_REDIS_URL"
+      masked = false
+    }
+    "SSH_PORT" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "SSH_PORT"
+      masked = false
+    }
+    "SSH_PORT_PD05WD" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "SSH_PORT_PD05WD"
+      masked = false
+    }
+    "SSH_USER" = {
+      path   = "cl01tl/gitlab/groups/homelab/env"
+      key    = "SSH_USER"
+      masked = false
     }
   }
 }

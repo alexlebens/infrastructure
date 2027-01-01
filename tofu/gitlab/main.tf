@@ -130,3 +130,36 @@ resource "vault_kv_secret_v2" "bot_tokens" {
     try(each.value.include_user_id, false) ? { "user-id" = tostring(gitlab_user.bots[each.key].id) } : {},
   ))
 }
+
+# ------------------------------------------------------------------------------
+# Group CI/CD Variables (OpenBao & Bot PATs)
+# ------------------------------------------------------------------------------
+
+data "vault_kv_secret_v2" "group_vars" {
+  for_each = toset([for v in values(local.group_variables_from_openbao) : v.path])
+
+  mount = "secret"
+  name  = each.key
+}
+
+resource "gitlab_group_variable" "openbao" {
+  for_each = local.group_variables_from_openbao
+
+  group     = tostring(local.group_id)
+  key       = each.key
+  value     = data.vault_kv_secret_v2.group_vars[each.value.path].data[each.value.key]
+  masked    = try(each.value.masked, false)
+  protected = false
+  raw       = true
+}
+
+resource "gitlab_group_variable" "bot_tokens" {
+  for_each = { for k, v in local.bots : k => v if try(v.gitlab_group_variable, null) != null }
+
+  group     = tostring(local.group_id)
+  key       = each.value.gitlab_group_variable
+  value     = gitlab_personal_access_token.bots[each.key].token
+  masked    = true
+  protected = false
+  raw       = true
+}

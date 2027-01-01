@@ -35,3 +35,11 @@ output "bots" {
     }
   }
 }
+
+output "group_variables" {
+  description = "Managed GitLab group CI/CD variable names"
+  value = sort(concat(
+    keys(gitlab_group_variable.openbao),
+    [for v in gitlab_group_variable.bot_tokens : v.key],
+  ))
+}
