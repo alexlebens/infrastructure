@@ -61,7 +61,7 @@ locals {
       description = "Archived or superseded items"
     }
     "Automated" = {
-      color       = "#1f78d1"
+      color       = "#b63131ff"
       description = "Automated CI updates and maintenance"
     }
     "Backlog" = {

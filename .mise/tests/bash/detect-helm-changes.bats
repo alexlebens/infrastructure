@@ -211,3 +211,41 @@ _run_detect() {
   assert_equal "$(_output_value changes-detected)" "true"
   assert_equal "$(_output_value matrix)" '[{"cluster":"other","chart":"alpha"}]'
 }
+
+@test "detect-helm-changes: --output-pipeline generates valid child pipeline for charts and scripts" {
+  _fixture_write "clusters/cl01tl/helm/alpha/values.yaml" "a: 1"
+  _fixture_write "clusters/other/helm/alpha/values.yaml" "x: 1"
+  _fixture_write "clusters/other/helm/alpha/scripts/run.sh" "echo ok"
+  _fixture_commit
+
+  local pipeline_file="${BATS_TEST_TMPDIR}/child-test-charts.yml"
+  _run_detect --all-clusters --output-pipeline "${pipeline_file}"
+  assert_success
+  assert [ -f "${pipeline_file}" ]
+
+  run yq eval '.' "${pipeline_file}"
+  assert_success
+
+  assert_equal "$(yq eval 'has("prepare-schemas:cl01tl")' "${pipeline_file}")" "true"
+  assert_equal "$(yq eval 'has("prepare-schemas:other")' "${pipeline_file}")" "true"
+  assert_equal "$(yq eval 'has("test-chart:cl01tl/alpha")' "${pipeline_file}")" "true"
+  assert_equal "$(yq eval 'has("test-chart:other/alpha")' "${pipeline_file}")" "true"
+  assert_equal "$(yq eval '."test-chart:cl01tl/alpha".needs[0].job' "${pipeline_file}")" "prepare-schemas:cl01tl"
+  assert_equal "$(yq eval '."test-chart:other/alpha".needs[0].job' "${pipeline_file}")" "prepare-schemas:other"
+  assert_equal "$(yq eval 'has("test-chart-scripts:other/alpha")' "${pipeline_file}")" "true"
+}
+
+@test "detect-helm-changes: --output-pipeline generates no-op job when no charts changed" {
+  _fixture_write "README.md" "docs"
+  _fixture_commit
+
+  local pipeline_file="${BATS_TEST_TMPDIR}/child-test-charts.yml"
+  _run_detect --all-clusters --output-pipeline "${pipeline_file}"
+  assert_success
+  assert [ -f "${pipeline_file}" ]
+
+  run yq eval '.' "${pipeline_file}"
+  assert_success
+
+  assert_equal "$(yq eval 'has("no-chart-changes")' "${pipeline_file}")" "true"
+}
