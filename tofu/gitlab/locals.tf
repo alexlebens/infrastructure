@@ -173,6 +173,10 @@ locals {
       project = "ci-templates"
       branch  = "main"
     }
+    "ci-images/main" = {
+      project = "ci-images"
+      branch  = "main"
+    }
   }
 
   # ==============================================================================
