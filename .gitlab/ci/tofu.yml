@@ -129,6 +129,41 @@ tofu-gitlab-apply:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
       changes: !reference [.changes, tofu-gitlab]
     - if:
-        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-gitlab-rotate" && $CI_COMMIT_BRANCH ==
-        $CI_DEFAULT_BRANCH'
+        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-weekly" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_APPLY == "gitlab" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# ------------------------------------------------------------------------------
+# drift detection (weekly schedule)
+# ------------------------------------------------------------------------------
+
+tofu-drift:
+  extends: .tofu
+  stage: maintenance
+  needs: []
+  interruptible: true
+  parallel:
+    matrix:
+      - TOFU_ROOT:
+          - buckets
+          - harbor
+          - unifi
+  variables:
+    TF_VAR_harbor_url: "https://${HARBOR_HOST}"
+  rules:
+    - if:
+        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-weekly" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_DRIFT == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      set +e
+      mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" plan -detailed-exitcode -no-color -lock=false
+      rc=$?
+      set -e
+      if [ "${rc}" -eq 0 ]; then
+        echo "No drift detected in tofu/${TOFU_ROOT}."
+      elif [ "${rc}" -eq 2 ]; then
+        echo "DRIFT DETECTED in tofu/${TOFU_ROOT}! Review the plan above."
+        exit 1
+      else
+        exit "${rc}"
+      fi
