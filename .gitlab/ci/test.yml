@@ -110,54 +110,22 @@ test-tofu:
 
 test-chart:
   stage: test
-  interruptible: true
   needs:
     - job: detect-helm
-      artifacts: true
+      artifacts: false
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes: !reference [.changes, helm]
-  script:
-    - mise install
-    - mise x -- uv sync --frozen
-    - mise run ci:test-chart
-
-test-chart-scripts:
-  stage: test
-  interruptible: true
-  needs:
-    - job: detect-helm
-      artifacts: true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      changes: !reference [.changes, helm]
-  script:
-    - |
-      if [ -z "${SCRIPT_CHARTS:-}" ]; then
-        echo "No changed charts with scripts/tests."
-        exit 0
-      fi
-      mise install
-      for target in ${SCRIPT_CHARTS}; do
-        CLUSTER="${target%%/*}"
-        CHART="${target#*/}"
-        CHART_DIR="clusters/${CLUSTER}/helm/${CHART}"
-        if [ -d "${CHART_DIR}/scripts" ]; then
-          shopt -s nullglob
-          sh_files=("${CHART_DIR}/scripts/"*.sh)
-          py_files=("${CHART_DIR}/scripts/"*.py)
-          shopt -u nullglob
-          if [ ${#sh_files[@]} -gt 0 ]; then
-            mise x -- shellcheck "${sh_files[@]}"
-          fi
-          if [ ${#py_files[@]} -gt 0 ]; then
-            mise x -- ruff check "${py_files[@]}"
-          fi
-        fi
-        if [ -d "${CHART_DIR}/tests" ] && ls "${CHART_DIR}/tests"/*.bats >/dev/null 2>&1; then
-          mise x -- bats --recursive "${CHART_DIR}/tests/"
-        fi
-      done
+  variables:
+    MR_IID: "$CI_MERGE_REQUEST_IID"
+  trigger:
+    include:
+      - artifact: child-test-charts.yml
+        job: detect-helm
+    strategy: depend
+    forward:
+      pipeline_variables: true
+      yaml_variables: true
 
 test-docker:
   stage: test

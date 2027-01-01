@@ -46,8 +46,12 @@ while [[ $# -gt 0 ]]; do
       DOTENV_OUTPUT="$2"
       shift 2
       ;;
+    --output-pipeline)
+      PIPELINE_OUTPUT="$2"
+      shift 2
+      ;;
     -h|--help)
-      echo "Usage: mise run ci:detect-helm [--cluster <cluster> | --all-clusters] [--base-branch <branch>] [--event-name <name>] [--event-before <sha>] [--state-file <path>] [--chart-tooling-hash <hash>] [--script-tooling-hash <hash>] [--output <file>]"
+      echo "Usage: mise run ci:detect-helm [--cluster <cluster> | --all-clusters] [--base-branch <branch>] [--event-name <name>] [--event-before <sha>] [--state-file <path>] [--chart-tooling-hash <hash>] [--script-tooling-hash <hash>] [--output <file>] [--output-pipeline <file>]"
       exit 0
       ;;
     *)
@@ -71,6 +75,7 @@ CHART_TOOLING_HASH="${CHART_TOOLING_HASH:-}"
 SCRIPT_TOOLING_HASH="${SCRIPT_TOOLING_HASH:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
 DOTENV_OUTPUT="${DOTENV_OUTPUT:-}"
+PIPELINE_OUTPUT="${PIPELINE_OUTPUT:-}"
 
 echo ">> Target branch for diff is: ${BASE_BRANCH}"
 if [ -n "${STATE_FILE}" ]; then
@@ -238,4 +243,158 @@ if [ -n "${GITHUB_OUTPUT}" ]; then
     echo "scripts-detected=false" >> "${GITHUB_OUTPUT}"
   fi
   echo "script-matrix=${SCRIPT_CHARTS_JSON}" >> "${GITHUB_OUTPUT}"
+fi
+
+if [ -n "${PIPELINE_OUTPUT}" ]; then
+  write_child_pipeline() {
+    cat <<'EOF'
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
+
+variables:
+  SCHEMA_DIR: "$CI_PROJECT_DIR/.cache/schemas"
+EOF
+
+    if [ -z "${VALID_CHARTS}" ] && [ -z "${SCRIPT_CHARTS}" ]; then
+      cat <<'EOF'
+
+stages:
+  - test
+
+no-chart-changes:
+  stage: test
+  interruptible: true
+  script:
+    - echo "No changed Helm charts or chart scripts to validate."
+EOF
+      return 0
+    fi
+
+    echo ""
+    echo "stages:"
+    if [ -n "${VALID_CHARTS}" ]; then
+      echo "  - prepare"
+    fi
+    echo "  - test"
+
+    if [ -n "${VALID_CHARTS}" ]; then
+      cat <<'EOF'
+
+.prepare-schemas:
+  stage: prepare
+  interruptible: true
+  script:
+    - mise install
+    - mise x -- uv sync --frozen
+    - mise run ci:test-chart --schemas-only --cluster "${CLUSTER}"
+
+.test-chart:
+  stage: test
+  interruptible: true
+  script:
+    - mise install
+    - mise run ci:test-chart --charts "${CLUSTER}/${CHART}"
+EOF
+
+      local normalized_charts=()
+      local clusters=()
+      local entry c_cluster c_chart
+      for entry in ${VALID_CHARTS}; do
+        if [ "${ALL_CLUSTERS}" = "true" ]; then
+          c_cluster="${entry%%/*}"
+          c_chart="${entry#*/}"
+        else
+          c_cluster="${CLUSTER}"
+          c_chart="${entry}"
+        fi
+        normalized_charts+=("${c_cluster}/${c_chart}")
+        clusters+=("${c_cluster}")
+      done
+
+      while IFS= read -r c_cluster; do
+        [ -n "${c_cluster}" ] || continue
+        cat <<EOF
+
+prepare-schemas:${c_cluster}:
+  extends: .prepare-schemas
+  variables:
+    CLUSTER: "${c_cluster}"
+  artifacts:
+    paths:
+      - ".cache/schemas/${c_cluster}"
+    expire_in: 1 hour
+EOF
+      done < <(printf '%s\n' "${clusters[@]}" | sort -u)
+
+      for entry in "${normalized_charts[@]}"; do
+        c_cluster="${entry%%/*}"
+        c_chart="${entry#*/}"
+        cat <<EOF
+
+test-chart:${c_cluster}/${c_chart}:
+  extends: .test-chart
+  needs:
+    - job: "prepare-schemas:${c_cluster}"
+      artifacts: true
+  variables:
+    CLUSTER: "${c_cluster}"
+    CHART: "${c_chart}"
+EOF
+      done
+    fi
+
+    if [ -n "${SCRIPT_CHARTS}" ]; then
+      cat <<'EOF'
+
+.test-chart-scripts:
+  stage: test
+  interruptible: true
+  needs: []
+  script:
+    - |
+      mise install
+      CHART_DIR="clusters/${CLUSTER}/helm/${CHART}"
+      if [ -d "${CHART_DIR}/scripts" ]; then
+        shopt -s nullglob
+        sh_files=("${CHART_DIR}/scripts/"*.sh)
+        py_files=("${CHART_DIR}/scripts/"*.py)
+        shopt -u nullglob
+        if [ ${#sh_files[@]} -gt 0 ]; then
+          mise x -- shellcheck "${sh_files[@]}"
+        fi
+        if [ ${#py_files[@]} -gt 0 ]; then
+          mise x -- ruff check "${py_files[@]}"
+        fi
+      fi
+      if [ -d "${CHART_DIR}/tests" ] && ls "${CHART_DIR}/tests"/*.bats >/dev/null 2>&1; then
+        mise x -- bats --recursive "${CHART_DIR}/tests/"
+      fi
+EOF
+
+      local entry c_cluster c_chart
+      for entry in ${SCRIPT_CHARTS}; do
+        if [ "${ALL_CLUSTERS}" = "true" ]; then
+          c_cluster="${entry%%/*}"
+          c_chart="${entry#*/}"
+        else
+          c_cluster="${CLUSTER}"
+          c_chart="${entry}"
+        fi
+        cat <<EOF
+
+test-chart-scripts:${c_cluster}/${c_chart}:
+  extends: .test-chart-scripts
+  variables:
+    CLUSTER: "${c_cluster}"
+    CHART: "${c_chart}"
+EOF
+      done
+    fi
+  }
+
+  write_child_pipeline > "${PIPELINE_OUTPUT}"
+  echo ">> Generated child pipeline: ${PIPELINE_OUTPUT}"
 fi

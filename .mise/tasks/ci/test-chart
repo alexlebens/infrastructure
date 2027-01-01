@@ -4,6 +4,8 @@ set -euo pipefail
 
 CHARTS="${CHANGED_CHARTS:-}"
 SCHEMA_DIR="${SCHEMA_DIR:-${PWD}/.cache/schemas}"
+SCHEMAS_ONLY=false
+SCHEMA_CLUSTER=""
 KC_TMP=""
 
 cleanup() {
@@ -13,15 +15,54 @@ cleanup() {
 }
 trap cleanup EXIT
 
+resolve_cluster_kubeconfig() {
+  local cluster="$1"
+  local cluster_upper kc_var kc_val agent_context
+
+  cluster_upper="$(echo "${cluster}" | tr '[:lower:]' '[:upper:]')"
+  kc_var="KUBECONFIG_${cluster_upper}"
+  kc_val="${!kc_var:-}"
+  agent_context="homelab/infrastructure:${cluster}"
+
+  unset KUBE_CONTEXT || true
+  unset KUBECONFIG || true
+  if [ -n "${KC_TMP}" ] && [ -f "${KC_TMP}" ]; then
+    rm -f "${KC_TMP}"
+    KC_TMP=""
+  fi
+
+  if [ -n "${AGENT_KUBECONFIG}" ] && grep -Fxq "${agent_context}" < <(KUBECONFIG="${AGENT_KUBECONFIG}" kubectl config get-contexts -o name 2>/dev/null); then
+    export KUBECONFIG="${AGENT_KUBECONFIG}"
+    export KUBE_CONTEXT="${agent_context}"
+  elif [ -n "${kc_val}" ]; then
+    if [ -f "${kc_val}" ]; then
+      export KUBECONFIG="${kc_val}"
+    else
+      KC_TMP="$(mktemp)"
+      printf '%s\n' "${kc_val}" > "${KC_TMP}"
+      chmod 600 "${KC_TMP}"
+      export KUBECONFIG="${KC_TMP}"
+    fi
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --charts)
       CHARTS="$2"
       shift 2
       ;;
+    --cluster)
+      SCHEMA_CLUSTER="$2"
+      shift 2
+      ;;
+    --schemas-only)
+      SCHEMAS_ONLY=true
+      shift
+      ;;
     -h|--help)
-      echo "Usage: mise run ci:test-chart [--charts \"<cluster/chart ...>\"]"
-      echo "Validates changed Helm charts (defaults to CHANGED_CHARTS env var)."
+      echo "Usage: mise run ci:test-chart [--charts \"<cluster/chart ...>\"] | [--schemas-only --cluster <cluster>]"
+      echo "Validates changed Helm charts (defaults to CHANGED_CHARTS env var), or generates CRD schemas only."
       exit 0
       ;;
     *)
@@ -31,41 +72,35 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+AGENT_KUBECONFIG="${KUBECONFIG:-}"
+
+if [ "${SCHEMAS_ONLY}" = "true" ]; then
+  if [ -z "${SCHEMA_CLUSTER}" ]; then
+    echo "Error: --cluster <cluster> is required with --schemas-only." >&2
+    exit 1
+  fi
+  resolve_cluster_kubeconfig "${SCHEMA_CLUSTER}"
+  CLUSTER_SCHEMA_DIR="${SCHEMA_DIR}/${SCHEMA_CLUSTER}"
+  mkdir -p "${CLUSTER_SCHEMA_DIR}"
+  if [ -n "${KUBECONFIG:-}" ]; then
+    if ! ls "${CLUSTER_SCHEMA_DIR}"/*.json >/dev/null 2>&1; then
+      SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run kube:generate-schemas --cluster "${SCHEMA_CLUSTER}"
+    fi
+  else
+    echo "No cluster kubeconfig configured for ${SCHEMA_CLUSTER}; skipping CRD schema generation."
+  fi
+  exit 0
+fi
+
 if [ -z "${CHARTS}" ]; then
   echo "No changed Helm charts to validate."
   exit 0
 fi
 
-AGENT_KUBECONFIG="${KUBECONFIG:-}"
-
 for target in ${CHARTS}; do
   CLUSTER="${target%%/*}"
   CHART="${target#*/}"
-  CLUSTER_UPPER="$(echo "${CLUSTER}" | tr '[:lower:]' '[:upper:]')"
-  KC_VAR="KUBECONFIG_${CLUSTER_UPPER}"
-  KC_VAL="${!KC_VAR:-}"
-  AGENT_CONTEXT="homelab/infrastructure:${CLUSTER}"
-
-  unset KUBE_CONTEXT || true
-  unset KUBECONFIG || true
-  if [ -n "${KC_TMP}" ] && [ -f "${KC_TMP}" ]; then
-    rm -f "${KC_TMP}"
-    KC_TMP=""
-  fi
-
-  if [ -n "${AGENT_KUBECONFIG}" ] && grep -Fxq "${AGENT_CONTEXT}" < <(KUBECONFIG="${AGENT_KUBECONFIG}" kubectl config get-contexts -o name 2>/dev/null); then
-    export KUBECONFIG="${AGENT_KUBECONFIG}"
-    export KUBE_CONTEXT="${AGENT_CONTEXT}"
-  elif [ -n "${KC_VAL}" ]; then
-    if [ -f "${KC_VAL}" ]; then
-      export KUBECONFIG="${KC_VAL}"
-    else
-      KC_TMP="$(mktemp)"
-      printf '%s\n' "${KC_VAL}" > "${KC_TMP}"
-      chmod 600 "${KC_TMP}"
-      export KUBECONFIG="${KC_TMP}"
-    fi
-  fi
+  resolve_cluster_kubeconfig "${CLUSTER}"
 
   echo "================================================================================"
   echo ">> Validating ${CLUSTER}/${CHART}"
