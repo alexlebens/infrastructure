@@ -69,3 +69,97 @@ resource "gitlab_project_hook" "this" {
   tag_push_events           = try(each.value.tag_push_events, false)
   enable_ssl_verification   = try(each.value.enable_ssl_verification, true)
 }
+
+# ------------------------------------------------------------------------------
+# Bot Accounts, Group Memberships, Rotating PATs & OpenBao Sync
+# ------------------------------------------------------------------------------
+
+resource "random_password" "bots" {
+  for_each = local.bots
+
+  length  = 32
+  special = true
+}
+
+resource "gitlab_user" "bots" {
+  for_each = local.bots
+
+  username          = each.key
+  name              = each.value.name
+  email             = each.value.email
+  password          = random_password.bots[each.key].result
+  can_create_group  = false
+  projects_limit    = 0
+  skip_confirmation = true
+  reset_password    = false
+
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [password, reset_password, skip_confirmation]
+  }
+}
+
+resource "gitlab_group_membership" "bots" {
+  for_each = local.bots
+
+  group_id     = local.group_id
+  user_id      = gitlab_user.bots[each.key].id
+  access_level = each.value.access_level
+}
+
+resource "gitlab_personal_access_token" "bots" {
+  for_each = local.bots
+
+  user_id = gitlab_user.bots[each.key].id
+  name    = "tofu-managed"
+  scopes  = each.value.scopes
+
+  rotation_configuration = {
+    expiration_days    = 90
+    rotate_before_days = 14
+  }
+}
+
+resource "vault_kv_secret_v2" "bot_tokens" {
+  for_each = local.bots
+
+  mount = "secret"
+  name  = each.value.openbao_path
+  data_json = jsonencode(merge(
+    { (each.value.openbao_token_key) = gitlab_personal_access_token.bots[each.key].token },
+    try(each.value.include_user_id, false) ? { "user-id" = tostring(gitlab_user.bots[each.key].id) } : {},
+  ))
+}
+
+# ------------------------------------------------------------------------------
+# Group CI/CD Variables (OpenBao & Bot PATs)
+# ------------------------------------------------------------------------------
+
+data "vault_kv_secret_v2" "group_vars" {
+  for_each = toset([for v in values(local.group_variables_from_openbao) : v.path])
+
+  mount = "secret"
+  name  = each.key
+}
+
+resource "gitlab_group_variable" "openbao" {
+  for_each = local.group_variables_from_openbao
+
+  group     = tostring(local.group_id)
+  key       = each.key
+  value     = data.vault_kv_secret_v2.group_vars[each.value.path].data[each.value.key]
+  masked    = try(each.value.masked, false)
+  protected = false
+  raw       = true
+}
+
+resource "gitlab_group_variable" "bot_tokens" {
+  for_each = { for k, v in local.bots : k => v if try(v.gitlab_group_variable, null) != null }
+
+  group     = tostring(local.group_id)
+  key       = each.value.gitlab_group_variable
+  value     = gitlab_personal_access_token.bots[each.key].token
+  masked    = true
+  protected = false
+  raw       = true
+}

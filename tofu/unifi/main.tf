@@ -17,6 +17,7 @@ resource "unifi_network" "this" {
   dhcpd_boot_filename = try(each.value.pxe.filename, null)
 
   igmp_snooping = false
+  multicast_dns = try(each.value.multicast_dns, false)
 }
 
 resource "unifi_network" "lan" {
