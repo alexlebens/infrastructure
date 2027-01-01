@@ -83,18 +83,30 @@ elif [ ${PLAN_EXIT} -eq 2 ]; then
   DIFF_FOUND=true
 else
   echo ">> OpenTofu plan failed with exit code ${PLAN_EXIT}!" >&2
-  cat "${PLAN_ERR}" >&2
   cat "${PLAN_OUT}" >&2
+  cat "${PLAN_ERR}" >&2
 
   # Publish error to MR comment if possible before exiting
   if [ -n "${GITLAB_TOKEN}" ] && [ -n "${MR_IID}" ] && [ -n "${GITLAB_API_URL}" ] && [ -n "${PROJECT_ID}" ]; then
     TAG="<!-- tofu-plan-${STACK} -->"
+    MAX_ERR_LINES=60
+    if [ -s "${PLAN_ERR}" ]; then
+      ERR_LINES=$(wc -l < "${PLAN_ERR}")
+      ERR_SNIPPET=$(head -n "${MAX_ERR_LINES}" "${PLAN_ERR}")
+      if [ "${ERR_LINES}" -gt "${MAX_ERR_LINES}" ]; then
+        ERR_SNIPPET="${ERR_SNIPPET}
+
+... [Truncated remaining $(( ERR_LINES - MAX_ERR_LINES )) lines. View full output in pipeline job logs.]"
+      fi
+    else
+      ERR_SNIPPET=$(tail -n "${MAX_ERR_LINES}" "${PLAN_OUT}")
+    fi
     COMMENT_BODY="${TAG}
 ### OpenTofu Plan: ${PLAN_TITLE}
 **Status**: **Plan Failed** (exit code ${PLAN_EXIT})
 
 \`\`\`
-$(cat "${PLAN_ERR}" "${PLAN_OUT}" | tail -n 40)
+${ERR_SNIPPET}
 \`\`\`"
     # shellcheck source=../../lib/pr-comment-upsert.sh
     source "${REPO_ROOT}/.mise/lib/pr-comment-upsert.sh"
