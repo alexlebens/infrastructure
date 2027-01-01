@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+#MISE description="Encrypt/decrypt age-protected Shamir keys and unseal OpenBao pods"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/k8s.sh
+source "${REPO_ROOT}/.mise/lib/k8s.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: mise run app:openbao-unseal -c <cluster> [options] <encrypt|unseal|status|decrypt> [pod...]
+
+Manage age-encrypted OpenBao Shamir unseal keys and unseal OpenBao server pods.
+
+Commands:
+  encrypt           Prompt for Shamir keys (hidden input) and encrypt with age
+  unseal [pod...]   Decrypt keys in memory and unseal sealed pods (default)
+  status [pod...]   Show pod phase/readiness and bao seal status
+  decrypt           Decrypt and print the age-encrypted key file to stdout
+
+Options:
+  -c, --cluster <name>     Target cluster (required unless $OPENBAO_CLUSTER or $TALOS_CLUSTER is set)
+  -n, --namespace <ns>     OpenBao namespace (default: openbao)
+  -f, --file <path>        Encrypted key file (default: ~/.config/openbao/<cluster>-unseal.age)
+  -i, --identity <path>    age identity file (default: $AGE_KEY_FILE, $SOPS_AGE_KEY_FILE, or ~/.config/sops/age/keys.txt)
+  -r, --recipient <pubkey> age public key for encrypt (default: age-keygen -y <identity>, or .sops.yaml)
+  -h, --help               Show this help message
+EOF
+}
+
+trim_whitespace() {
+  local s="$1"
+  s="${s%$'\r'}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+resolve_recipient() {
+  local identity="$1" recipient="$2"
+  if [[ -n "$recipient" ]]; then
+    printf '%s\n' "$recipient"
+    return 0
+  fi
+  if [[ -f "$identity" ]] && command -v age-keygen >/dev/null 2>&1; then
+    age-keygen -y "$identity"
+    return 0
+  fi
+  local sops_file="${REPO_ROOT}/.sops.yaml"
+  if [[ -f "$sops_file" ]] && command -v yq >/dev/null 2>&1; then
+    local from_sops
+    from_sops="$(yq -r '.creation_rules[0].age // ""' "$sops_file" 2>/dev/null | tr -d '[:space:]')"
+    if [[ -n "$from_sops" ]]; then
+      printf '%s\n' "$from_sops"
+      return 0
+    fi
+  fi
+  log_fatal "could not determine age recipient; pass --recipient <age1...> or provide --identity <keys.txt>"
+}
+
+require_key_files() {
+  local identity="$1" key_file="$2"
+  [[ -f "$identity" ]] || log_fatal "age identity file not found: $identity"
+  [[ -f "$key_file" ]] || log_fatal "encrypted key file not found: $key_file (run 'encrypt' first)"
+}
+
+get_target_pods_json() {
+  local namespace="$1"
+  shift
+  local pods_json
+  pods_json="$(k8s_kubectl -n "$namespace" get pods -l app.kubernetes.io/name=openbao,component=server -o json)"
+  if (( $# > 0 )); then
+    local wanted
+    wanted="$(printf '%s\n' "$@" | jq -R . | jq -s .)"
+    jq --argjson wanted "$wanted" '{items: [.items[] | select(.metadata.name as $n | $wanted | index($n))]}' <<<"$pods_json"
+  else
+    printf '%s\n' "$pods_json"
+  fi
+}
+
+cmd_encrypt() {
+  local cluster="$1" identity="$2" key_file="$3" recipient="$4"
+  recipient="$(resolve_recipient "$identity" "$recipient")"
+
+  local keys=() line
+  echo "Cluster: $cluster" >&2
+  echo "Target file: $key_file" >&2
+  echo "Enter Shamir unseal keys one per line (input is hidden). Submit a blank line when done:" >&2
+  while true; do
+    IFS= read -rs -p "Key $((${#keys[@]} + 1)): " line || true
+    echo >&2
+    line="$(trim_whitespace "$line")"
+    [[ -n "$line" ]] || break
+    keys+=("$line")
+  done
+
+  if (( ${#keys[@]} == 0 )); then
+    log_fatal "no unseal keys entered"
+  fi
+
+  local parent_dir
+  parent_dir="$(dirname "$key_file")"
+  mkdir -p "$parent_dir"
+  chmod 700 "$parent_dir"
+
+  (
+    umask 077
+    printf '%s\n' "${keys[@]}" | age -e -r "$recipient" -o "$key_file"
+  )
+  log_info "encrypted ${#keys[@]} key(s) to $key_file"
+}
+
+cmd_decrypt() {
+  local identity="$1" key_file="$2"
+  require_key_files "$identity" "$key_file"
+  age -d -i "$identity" "$key_file"
+}
+
+query_bao_status() {
+  local namespace="$1" pod="$2"
+  local rc=0 out err_file err
+  err_file="$(mktemp)"
+  out="$(k8s_kubectl -n "$namespace" exec "$pod" -c openbao -- bao status -format=json 2>"$err_file")" || rc=$?
+  err="$(cat "$err_file")"
+  rm -f "$err_file"
+  # bao status exits 0 when unsealed and 2 when sealed
+  if (( rc == 0 || rc == 2 )) && jq -e . >/dev/null 2>&1 <<<"$out"; then
+    printf '%s\n' "$out"
+    return "$rc"
+  fi
+  echo "  $pod: ERROR querying bao status (rc=$rc): ${err//$'\n'/ } ${out//$'\n'/ }" >&2
+  return 1
+}
+
+cmd_status() {
+  local namespace="$1"
+  shift
+  local pods_json names pod phase ready status_json rc=0
+  pods_json="$(get_target_pods_json "$namespace" "$@")"
+  names="$(jq -r '.items[] | .metadata.name' <<<"$pods_json" | sort)"
+  if [[ -z "$names" ]]; then
+    log_fatal "no matching OpenBao server pods found in namespace $namespace"
+  fi
+
+  while IFS= read -r pod; do
+    phase="$(jq -r --arg p "$pod" '.items[] | select(.metadata.name == $p) | .status.phase // "Unknown"' <<<"$pods_json")"
+    ready="$(jq -r --arg p "$pod" '.items[] | select(.metadata.name == $p) | ((.status.conditions // []) | any(.type == "Ready" and .status == "True"))' <<<"$pods_json")"
+    if [[ "$phase" != "Running" ]]; then
+      echo "  $pod: phase=$phase ready=$ready"
+      continue
+    fi
+    local s_rc=0
+    if status_json="$(query_bao_status "$namespace" "$pod")"; then
+      s_rc=0
+    else
+      s_rc=$?
+    fi
+    if (( s_rc == 0 || s_rc == 2 )); then
+      jq -r --arg p "$pod" --arg phase "$phase" --arg ready "$ready" '
+        "  \($p): phase=\($phase) ready=\($ready) sealed=\(.sealed) initialized=\(.initialized) progress=\(.progress)/\(.t) ha=\(.ha_enabled // false) self=\(.is_self // false)"
+      ' <<<"$status_json"
+    else
+      rc=1
+    fi
+  done <<<"$names"
+  return "$rc"
+}
+
+cmd_unseal() {
+  local identity="$1" key_file="$2" namespace="$3"
+  shift 3
+  require_key_files "$identity" "$key_file"
+
+  local keys=() decrypted line
+  decrypted="$(age -d -i "$identity" "$key_file")"
+  while IFS= read -r line; do
+    line="$(trim_whitespace "$line")"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    keys+=("$line")
+  done <<<"$decrypted"
+  unset decrypted
+
+  if (( ${#keys[@]} == 0 )); then
+    log_fatal "no unseal keys found in $key_file"
+  fi
+
+  local pods_json names pod phase status_json rc=0
+  pods_json="$(get_target_pods_json "$namespace" "$@")"
+  names="$(jq -r '.items[] | .metadata.name' <<<"$pods_json" | sort)"
+  if [[ -z "$names" ]]; then
+    log_fatal "no matching OpenBao server pods found in namespace $namespace"
+  fi
+
+  while IFS= read -r pod; do
+    phase="$(jq -r --arg p "$pod" '.items[] | select(.metadata.name == $p) | .status.phase // "Unknown"' <<<"$pods_json")"
+    if [[ "$phase" != "Running" ]]; then
+      echo "  $pod: ERROR is not Running (phase=$phase) — cannot unseal" >&2
+      rc=1
+      continue
+    fi
+
+    local s_rc=0
+    if status_json="$(query_bao_status "$namespace" "$pod")"; then
+      s_rc=0
+    else
+      s_rc=$?
+    fi
+    if (( s_rc != 0 && s_rc != 2 )); then
+      rc=1
+      continue
+    fi
+
+    local sealed
+    sealed="$(jq -r '.sealed' <<<"$status_json")"
+    if [[ "$sealed" == "false" ]]; then
+      log_info "$pod is already unsealed"
+      continue
+    fi
+
+    log_info "unsealing $pod..."
+    local key resp err_file err unseal_rc progress threshold
+    for key in "${keys[@]}"; do
+      unseal_rc=0
+      err_file="$(mktemp)"
+      # Pipe key over stdin so it never appears in local process arguments.
+      resp="$(printf '%s\n' "$key" | k8s_kubectl -n "$namespace" exec -i "$pod" -c openbao -- sh -c 'read -r k && bao operator unseal -format=json "$k"' 2>"$err_file")" || unseal_rc=$?
+      err="$(cat "$err_file")"
+      rm -f "$err_file"
+      if (( unseal_rc != 0 )) || ! jq -e . >/dev/null 2>&1 <<<"$resp"; then
+        echo "  $pod: ERROR unseal command failed (rc=$unseal_rc): ${err//$'\n'/ } ${resp//$'\n'/ }" >&2
+        rc=1
+        break
+      fi
+      sealed="$(jq -r 'if has("sealed") and (.sealed != null) then (.sealed | tostring) else "true" end' <<<"$resp")"
+      progress="$(jq -r '.progress // "?"' <<<"$resp")"
+      threshold="$(jq -r '.t // "?"' <<<"$resp")"
+      if [[ "$sealed" == "false" ]]; then
+        log_info "$pod unsealed (threshold ${threshold}/${threshold})"
+        break
+      fi
+      log_info "$pod progress: ${progress}/${threshold}"
+    done
+
+    if [[ "$sealed" != "false" ]]; then
+      echo "  $pod: ERROR still sealed after applying ${#keys[@]} key(s)" >&2
+      rc=1
+    fi
+  done <<<"$names"
+  return "$rc"
+}
+
+main() {
+  # Do not read $CLUSTER because mise.toml defaults it to cl01tl.
+  local cluster="${OPENBAO_CLUSTER:-${TALOS_CLUSTER:-}}"
+  local namespace="openbao"
+  local key_file="${OPENBAO_UNSEAL_FILE:-}"
+  local identity="${AGE_KEY_FILE:-${SOPS_AGE_KEY_FILE:-${HOME}/.config/sops/age/keys.txt}}"
+  local recipient=""
+  local subcmd=""
+  local pods=()
+
+  while (( $# > 0 )); do
+    case "$1" in
+      -c|--cluster)
+        [[ $# -ge 2 ]] || log_fatal "--cluster requires a value"
+        cluster="$2"
+        shift 2
+        ;;
+      -n|--namespace)
+        [[ $# -ge 2 ]] || log_fatal "--namespace requires a value"
+        namespace="$2"
+        shift 2
+        ;;
+      -f|--file)
+        [[ $# -ge 2 ]] || log_fatal "--file requires a path"
+        key_file="$2"
+        shift 2
+        ;;
+      -i|--identity)
+        [[ $# -ge 2 ]] || log_fatal "--identity requires a path"
+        identity="$2"
+        shift 2
+        ;;
+      -r|--recipient)
+        [[ $# -ge 2 ]] || log_fatal "--recipient requires an age public key"
+        recipient="$2"
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      encrypt|unseal|status|decrypt)
+        if [[ -z "$subcmd" ]]; then
+          subcmd="$1"
+        else
+          pods+=("$1")
+        fi
+        shift
+        ;;
+      --)
+        shift
+        pods+=("$@")
+        break
+        ;;
+      -*)
+        log_fatal "unknown option: $1 (see --help)"
+        ;;
+      *)
+        if [[ -z "$subcmd" ]]; then
+          log_fatal "unknown command: $1 (expected encrypt, unseal, status, or decrypt)"
+        fi
+        pods+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "$cluster" ]]; then
+    log_fatal "target cluster is required; pass -c/--cluster <cluster> or set OPENBAO_CLUSTER=<cluster> (or TALOS_CLUSTER=<cluster>)"
+  fi
+  if [[ ! -f "${REPO_ROOT}/clusters/${cluster}/talos/cluster.yaml" ]]; then
+    log_fatal "unknown cluster: $cluster (missing clusters/${cluster}/talos/cluster.yaml)"
+  fi
+
+  export CLUSTER="$cluster"
+  [[ -n "$subcmd" ]] || subcmd="unseal"
+  [[ -n "$key_file" ]] || key_file="${HOME}/.config/openbao/${cluster}-unseal.age"
+
+  case "$subcmd" in
+    encrypt) cmd_encrypt "$cluster" "$identity" "$key_file" "$recipient" ;;
+    decrypt) cmd_decrypt "$identity" "$key_file" ;;
+    status)  cmd_status "$namespace" "${pods[@]+"${pods[@]}"}" ;;
+    unseal)  cmd_unseal "$identity" "$key_file" "$namespace" "${pods[@]+"${pods[@]}"}" ;;
+  esac
+}
+
+main "$@"

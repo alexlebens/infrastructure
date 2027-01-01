@@ -207,11 +207,6 @@ def test_parse_skips_unmanaged_marker(tmp_path: Path):
     assert rbs.parse_yaml_backup_targets(f) == ([], [], [])
 
 
-def test_parse_skips_gitea_chart(tmp_path: Path):
-    f = write_values(tmp_path, "gitea", PG_VALUES)
-    assert rbs.parse_yaml_backup_targets(f) == ([], [], [])
-
-
 def test_parse_section_ends_at_next_top_level_key(tmp_path: Path):
     f = write_values(
         tmp_path,
@@ -724,7 +719,7 @@ def test_real_repo_discovers_all_cl01tl_postgres_targets(project_root: Path, rea
     for chart_yaml in sorted(helm_dir.glob("*/Chart.yaml")):
         app = chart_yaml.parent.name
         vals_path = chart_yaml.parent / "values.yaml"
-        if app == "gitea" or not vals_path.exists():
+        if not vals_path.exists():
             continue
         vals_text = vals_path.read_text(encoding="utf-8")
         if "# backup-rebalancer: unmanaged" in vals_text:

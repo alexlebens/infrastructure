@@ -97,7 +97,7 @@ check_garage() {
 }
 
 check_openbao() {
-  local raw desired ready
+  local raw desired ready pods_raw bad
   if ! raw="$(kubectl -n openbao get sts openbao -o json 2>&1)"; then
     echo "  openbao: FAIL (${raw//$'\n'/ })"
     return 1
@@ -109,6 +109,22 @@ check_openbao() {
     return 0
   fi
   echo "  openbao: FAIL (${ready}/${desired} replicas ready)"
+  if pods_raw="$(kubectl -n openbao get pods -l app.kubernetes.io/name=openbao,component=server -o json 2>/dev/null)"; then
+    bad="$(jq -r '
+      .items[] |
+      ((.status.conditions // []) | any(.type == "Ready" and .status == "True")) as $is_ready |
+      select((.status.phase // "") != "Running" or ($is_ready | not)) |
+      if (.status.phase // "") == "Running" then
+        "\(.metadata.name) (phase=Running, ready=false — may be sealed)"
+      else
+        "\(.metadata.name) (phase=\(.status.phase // "Unknown"))"
+      end
+    ' <<<"$pods_raw")"
+    if [[ -n "$bad" ]]; then
+      while IFS= read -r line; do echo "    - $line"; done <<<"$bad"
+    fi
+  fi
+  echo "    hint: if sealed, run mise run app:openbao-unseal -c ${TALOS_CLUSTER}"
   return 1
 }
 

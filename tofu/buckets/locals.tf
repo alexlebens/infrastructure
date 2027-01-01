@@ -38,12 +38,98 @@ locals {
   # Find all values.yaml files across cluster app charts
   values_files = fileset(local.clusters_dir, "*/helm/*/values.yaml")
 
-  # Discover all charts with s3-bucket enabled
-  discovered_s3_configs = {
-    for f in local.values_files :
-    (split("/", f)[0] == "cl01tl" ? split("/", f)[2] : "${split("/", f)[0]}-${split("/", f)[2]}") => yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"]
-    if try(yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"].enabled, false)
+  # Archived S3 buckets retained after application teardown so OpenTofu does
+  # not destroy historical backups on tiers A, B, C, or D.
+  archived_s3_configs = {
+    gitea = {
+      enabled    = true
+      bucketName = "gitea-assets"
+      target     = "b"
+      backups = {
+        a = {
+          enabled = true
+          exclude = ["actions-cache/**"]
+          cronJob = {
+            schedule = "0 0 * * *"
+          }
+          destination = {
+            bucketName = "gitea-assets"
+          }
+        }
+        c = {
+          enabled = true
+          exclude = ["actions-cache/**"]
+          cronJob = {
+            schedule = "0 0 * * 0"
+          }
+          destination = {
+            bucketName = "gitea-assets"
+          }
+        }
+        d = {
+          enabled = true
+          exclude = ["actions-cache/**"]
+          cronJob = {
+            schedule = "0 0 * * 0"
+          }
+          destination = {
+            bucketName = "gitea-assets-6670d003410bb125"
+          }
+          lifecycle = {
+            disableVersioning        = true
+            daysFromHidingToDeleting = 7
+          }
+        }
+      }
+    }
+    kaneo = {
+      enabled    = true
+      bucketName = "kaneo-assets"
+      target     = "b"
+      cors = {
+        enabled        = true
+        allowedOrigins = ["https://kaneo.alexlebens.dev"]
+        allowedMethods = ["GET", "PUT", "POST", "DELETE", "HEAD"]
+      }
+      backups = {
+        a = {
+          enabled  = true
+          schedule = "15 3 * * *"
+          destination = {
+            bucketName = "kaneo-assets"
+          }
+        }
+        c = {
+          enabled  = true
+          schedule = "30 2 * * 4"
+          destination = {
+            bucketName = "kaneo-assets"
+          }
+        }
+        d = {
+          enabled  = true
+          schedule = "0 2 * * 4"
+          destination = {
+            bucketName = "kaneo-asssets-47edc3f232f2797f"
+          }
+          lifecycle = {
+            disableVersioning        = true
+            daysFromHidingToDeleting = 7
+          }
+        }
+      }
+    }
   }
+
+  # Discover all charts with s3-bucket enabled and merge archived buckets
+  discovered_s3_configs = merge(
+    local.archived_s3_configs,
+    {
+      for f in local.values_files :
+      (split("/", f)[0] == "cl01tl" ? split("/", f)[2] : "${split("/", f)[0]}-${split("/", f)[2]}") => yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"]
+      if try(yamldecode(file("${local.clusters_dir}/${f}"))["s3-bucket"].enabled, false)
+    }
+  )
 
   # Normalize configuration with sane defaults
   buckets = {
