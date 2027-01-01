@@ -188,4 +188,55 @@ locals {
   #   enable_ssl_verification    Optional; defaults to true
   # ==============================================================================
   project_hooks = {}
+
+  # ==============================================================================
+  # Bot Accounts & Rotating Personal Access Tokens (group: homelab)
+  #
+  # Dedicated user accounts are used because service accounts require a license
+  # on GitLab CE. Tokens are rotated on apply when within 14 days of their
+  # 90-day expiry and written to OpenBao (KV v2 mount "secret").
+  # ==============================================================================
+  bots = {
+    "argocd-bot" = {
+      name              = "ArgoCD"
+      email             = "argocd-bot@alexlebens.dev"
+      access_level      = "reporter"
+      scopes            = ["read_repository"]
+      openbao_path      = "cl01tl/gitlab/users/argocd-bot"
+      openbao_token_key = "argocd-cl01tl"
+    }
+    "kargo-bot" = {
+      name              = "Kargo"
+      email             = "kargo-bot@alexlebens.dev"
+      access_level      = "maintainer"
+      scopes            = ["read_repository", "write_repository"]
+      openbao_path      = "cl01tl/gitlab/users/kargo-bot"
+      openbao_token_key = "gitlab-infrastructure"
+    }
+    "pipedash-bot" = {
+      name              = "Pipedash"
+      email             = "pipedash-bot@alexlebens.dev"
+      access_level      = "guest"
+      scopes            = ["read_api"]
+      openbao_path      = "cl01tl/gitlab/users/pipedash-bot"
+      openbao_token_key = "pipedash-cl01tl"
+    }
+    "homepage-bot" = {
+      name              = "Homepage"
+      email             = "homepage-bot@alexlebens.dev"
+      access_level      = "guest"
+      scopes            = ["read_api"]
+      openbao_path      = "cl01tl/gitlab/users/homepage-bot"
+      openbao_token_key = "homepage-cl01tl"
+      include_user_id   = true
+    }
+    "renovate-bot" = {
+      name              = "Renovate"
+      email             = "renovate-bot@alexlebens.dev"
+      access_level      = "maintainer"
+      scopes            = ["api", "read_repository", "write_repository"]
+      openbao_path      = "cl01tl/gitlab/users/renovate-bot"
+      openbao_token_key = "token"
+    }
+  }
 }
