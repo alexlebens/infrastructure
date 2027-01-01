@@ -154,11 +154,11 @@ setup() {
   local compose_dir="${BATS_TEST_TMPDIR}/compose"
   local docker_log="${BATS_TEST_TMPDIR}/docker.log"
   mkdir -p "${compose_dir}"
-  _stub docker "printf '%s\n' \"\$*\" > '${docker_log}'"
+  _stub docker-compose "printf '%s\n' \"\$*\" > '${docker_log}'"
 
   COMPOSE="hosts/other/stack" run "${MISE_TASKS_DIR}/check/docker" "${compose_dir}" --step config
   assert_success
-  assert_equal "$(cat "${docker_log}")" "compose --project-directory ${compose_dir} config --quiet"
+  assert_equal "$(cat "${docker_log}")" "--project-directory ${compose_dir} config --quiet"
 
   COMPOSE="hosts/other/stack" run "${MISE_TASKS_DIR}/check/docker" "${compose_dir}" extra-arg --step config
   assert_failure
