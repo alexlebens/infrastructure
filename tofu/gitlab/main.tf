@@ -2,13 +2,6 @@
 # Projects
 # ------------------------------------------------------------------------------
 
-import {
-  for_each = local.projects
-
-  to = gitlab_project.this[each.key]
-  id = each.value.id
-}
-
 resource "gitlab_project" "this" {
   for_each = local.projects
 
@@ -21,6 +14,7 @@ resource "gitlab_project" "this" {
   default_branch   = try(each.value.default_branch, null)
 
   # Merge request workflow
+  merge_method                                     = "rebase_merge"
   squash_option                                    = "default_on"
   only_allow_merge_if_pipeline_succeeds            = true
   remove_source_branch_after_merge                 = true
@@ -37,13 +31,6 @@ resource "gitlab_project" "this" {
 # Group Labels
 # ------------------------------------------------------------------------------
 
-import {
-  for_each = { for k, v in local.group_labels : k => v if try(v.import_id, null) != null }
-
-  to = gitlab_group_label.this[each.key]
-  id = "${local.group_id}:${each.value.import_id}"
-}
-
 resource "gitlab_group_label" "this" {
   for_each = local.group_labels
 
@@ -56,13 +43,6 @@ resource "gitlab_group_label" "this" {
 # ------------------------------------------------------------------------------
 # Protected Branches
 # ------------------------------------------------------------------------------
-
-import {
-  for_each = { for k, v in local.protected_branches : k => v if try(v.import, false) }
-
-  to = gitlab_branch_protection.this[each.key]
-  id = "${local.projects[each.value.project].id}:${each.value.branch}"
-}
 
 resource "gitlab_branch_protection" "this" {
   for_each = local.protected_branches
@@ -77,13 +57,6 @@ resource "gitlab_branch_protection" "this" {
 # ------------------------------------------------------------------------------
 # Project Webhooks
 # ------------------------------------------------------------------------------
-
-import {
-  for_each = { for k, v in local.project_hooks : k => v if try(v.import_id, null) != null }
-
-  to = gitlab_project_hook.this[each.key]
-  id = "${local.projects[each.value.project].id}:${each.value.import_id}"
-}
 
 resource "gitlab_project_hook" "this" {
   for_each = local.project_hooks

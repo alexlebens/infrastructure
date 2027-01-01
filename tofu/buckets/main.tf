@@ -308,7 +308,7 @@ locals {
           AWS_SECRET_ACCESS_KEY = garage_key.a_ps02sn[k].secret_access_key
           AWS_REGION            = local.s3_tiers.a.region
         },
-        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "a") ? {
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.volsync_tiers), "a") ? {
           RESTIC_PASSWORD = local.restic_password["a"]
         } : {}
       ))
@@ -321,7 +321,7 @@ locals {
           AWS_SECRET_ACCESS_KEY = garage_key.b_cl01tl[k].secret_access_key
           AWS_REGION            = local.s3_tiers.b.region
         },
-        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "b") ? {
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.volsync_tiers), "b") ? {
           RESTIC_PASSWORD = local.restic_password["b"]
         } : {}
       ))
@@ -334,7 +334,7 @@ locals {
           AWS_SECRET_ACCESS_KEY = garage_key.c_ps10rp[k].secret_access_key
           AWS_REGION            = local.s3_tiers.c.region
         },
-        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.restic_password), "c") ? {
+        (k == "volsync" || startswith(b.bucket_name, "volsync")) && contains(keys(local.volsync_tiers), "c") ? {
           RESTIC_PASSWORD = local.restic_password["c"]
         } : {}
       ))
@@ -347,7 +347,7 @@ locals {
           AWS_SECRET_ACCESS_KEY = b2_application_key.d_cs01bb[k].application_key
           AWS_REGION            = local.s3_tiers.d.region
         },
-        (k == "volsync" || startswith(b.bucket_name, "volsync") || startswith(b.backups.d_cs01bb.destination_bucket, "volsync")) && contains(keys(local.restic_password), "d") ? {
+        (k == "volsync" || startswith(b.bucket_name, "volsync") || startswith(b.backups.d_cs01bb.destination_bucket, "volsync")) && contains(keys(local.volsync_tiers), "d") ? {
           RESTIC_PASSWORD = local.restic_password["d"]
         } : {}
       ))
@@ -428,10 +428,12 @@ resource "vault_kv_secret_v2" "s3_config" {
 }
 
 resource "vault_kv_secret_v2" "s3_dataset_keys" {
-  for_each  = local.s3_dataset_names
-  mount     = "secret"
-  name      = "s3/${split("/", each.key)[0]}/keys/${each.value}"
-  data_json = local.s3_dataset_payloads[each.key]
+  for_each = local.s3_dataset_names
+  mount    = "secret"
+  name     = "s3/${split("/", each.key)[0]}/keys/${each.value}"
+  # Write-only so ephemeral RESTIC_PASSWORD is never stored in state; bump data_json_wo_version when rotating secrets.
+  data_json_wo         = local.s3_dataset_payloads[each.key]
+  data_json_wo_version = 1
 }
 
 resource "vault_kv_secret_v2" "s3_instance_keys" {
@@ -442,11 +444,13 @@ resource "vault_kv_secret_v2" "s3_instance_keys" {
 }
 
 resource "vault_kv_secret_v2" "s3_admin_token" {
-  for_each = local.garage_tokens
+  for_each = local.garage_tiers
   mount    = "secret"
   name     = "s3/${each.key}/token/admin"
 
-  data_json = jsonencode({
-    ADMIN_TOKEN = each.value
+  # Write-only so ephemeral Garage admin tokens are never stored in state; bump data_json_wo_version when rotating tokens.
+  data_json_wo = jsonencode({
+    ADMIN_TOKEN = local.garage_tokens[each.key]
   })
+  data_json_wo_version = 1
 }
