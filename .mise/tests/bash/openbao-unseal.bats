@@ -13,18 +13,28 @@ setup() {
 @test "app:openbao-unseal: --help prints usage" {
   run "${MISE_TASKS_DIR}/app/openbao-unseal" --help
   assert_success
-  assert_output --partial "Usage: [CLUSTER=<cluster>] mise run app:openbao-unseal"
+  assert_output --partial "Usage: mise run app:openbao-unseal -c <cluster>"
 }
 
-@test "app:openbao-unseal: encrypt reads keys and encrypts with age" {
-  local age_log="${BATS_TEST_TMPDIR}/age.log"
-  _stub age-keygen 'echo "age1testrecipient000000000000000000000000000000000000000000"'
-  _stub age "printf '%s\n' \"\$*\" > '${age_log}'; cat > /dev/null"
+@test "app:openbao-unseal: requires explicit cluster even when CLUSTER is set" {
+  CLUSTER=cl01tl run "${MISE_TASKS_DIR}/app/openbao-unseal" status
+  assert_failure
+  assert_output --partial "target cluster is required"
+}
 
-  run bash -c "printf 'key-one\nkey-two\n\n' | '${MISE_TASKS_DIR}/app/openbao-unseal' -c cl02tl -i '${TEST_ID_FILE}' -f '${TEST_KEY_FILE}' encrypt"
+@test "app:openbao-unseal: encrypt shows target cluster, trims whitespace, and encrypts with age" {
+  local age_log="${BATS_TEST_TMPDIR}/age.log"
+  local age_in="${BATS_TEST_TMPDIR}/age_in.txt"
+  _stub age-keygen 'echo "age1testrecipient000000000000000000000000000000000000000000"'
+  _stub age "printf '%s\n' \"\$*\" > '${age_log}'; cat > '${age_in}'"
+
+  run bash -c "printf '  key-one  \n\tkey-two\r\n\n' | '${MISE_TASKS_DIR}/app/openbao-unseal' -c cl02tl -i '${TEST_ID_FILE}' -f '${TEST_KEY_FILE}' encrypt"
   assert_success
+  assert_output --partial "Cluster: cl02tl"
+  assert_output --partial "Target file: ${TEST_KEY_FILE}"
   assert_output --partial "encrypted 2 key(s) to ${TEST_KEY_FILE}"
   assert_equal "$(cat "${age_log}")" "-e -r age1testrecipient000000000000000000000000000000000000000000 -o ${TEST_KEY_FILE}"
+  assert_equal "$(cat "${age_in}")" $'key-one\nkey-two'
 }
 
 @test "app:openbao-unseal: decrypt calls age -d with identity and file" {
@@ -57,6 +67,7 @@ if [[ "$*" == *"get pods"* ]]; then
 JSON
 elif [[ "$*" == *"exec openbao-0"* && "$*" == *"bao status"* ]]; then
   echo "{\"sealed\":true,\"initialized\":true,\"progress\":1,\"t\":3,\"ha_enabled\":true,\"is_self\":true}"
+  echo "command terminated with exit code 2" >&2
   exit 2
 elif [[ "$*" == *"config get-contexts"* ]]; then
   exit 1
@@ -100,6 +111,7 @@ elif [[ "$*" == *"exec openbao-0"* && "$*" == *"bao status"* ]]; then
   exit 0
 elif [[ "$*" == *"exec openbao-1"* && "$*" == *"bao status"* ]]; then
   echo "{\"sealed\":true,\"initialized\":true,\"progress\":0,\"t\":2,\"ha_enabled\":true,\"is_self\":true}"
+  echo "command terminated with exit code 2" >&2
   exit 2
 elif [[ "$*" == *"exec -i openbao-1"* && "$*" == *"bao operator unseal"* ]]; then
   key="$(cat)"
