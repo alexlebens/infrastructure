@@ -129,6 +129,117 @@ tofu-gitlab-apply:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
       changes: !reference [.changes, tofu-gitlab]
     - if:
-        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-gitlab-rotate" && $CI_COMMIT_BRANCH ==
-        $CI_DEFAULT_BRANCH'
+        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-weekly" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_APPLY == "gitlab" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      set +e
+      mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" plan -detailed-exitcode -no-color -out=tfplan | tee /tmp/tofu-plan.txt
+      rc=${PIPESTATUS[0]}
+      set -e
+      if [ "${rc}" -eq 0 ]; then
+        echo "No changes needed in tofu/${TOFU_ROOT}."
+        {
+          echo "TOFU_GITLAB_CHANGED=false"
+          echo "TOFU_GITLAB_SUMMARY="
+        } > tofu-gitlab.env
+      elif [ "${rc}" -eq 2 ]; then
+        SUMMARY="$(grep -E '^Plan:' /tmp/tofu-plan.txt | tail -n1 || true)"
+        mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" apply -auto-approve tfplan
+        {
+          echo "TOFU_GITLAB_CHANGED=true"
+          echo "TOFU_GITLAB_SUMMARY=${SUMMARY}"
+        } > tofu-gitlab.env
+      else
+        exit "${rc}"
+      fi
+  artifacts:
+    reports:
+      dotenv: tofu-gitlab.env
+    expire_in: 1 hour
+
+# ------------------------------------------------------------------------------
+# drift detection (weekly schedule)
+# ------------------------------------------------------------------------------
+
+tofu-drift:
+  extends: .tofu
+  stage: maintenance
+  needs:
+    - job: tofu-gitlab-apply
+      optional: true
+      artifacts: false
+  interruptible: true
+  allow_failure:
+    exit_codes: 2
+  parallel:
+    matrix:
+      - TOFU_ROOT:
+          - buckets
+          - harbor
+          - unifi
+          - gitlab
+  variables:
+    TF_VAR_harbor_url: "https://${HARBOR_HOST}"
+  rules:
+    - if:
+        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-weekly" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_DRIFT == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      set +e
+      mise exec -- tofu -chdir="tofu/${TOFU_ROOT}" plan -detailed-exitcode -no-color -lock=false | tee /tmp/tofu-drift.txt
+      rc=${PIPESTATUS[0]}
+      set -e
+      if [ "${rc}" -eq 0 ]; then
+        echo "No drift detected in tofu/${TOFU_ROOT}."
+      elif [ "${rc}" -eq 2 ]; then
+        SUMMARY="$(grep -E '^Plan:' /tmp/tofu-drift.txt | tail -n1 || echo 'Changes detected')"
+        echo "DRIFT DETECTED in tofu/${TOFU_ROOT}! ${SUMMARY}"
+        printf '%s: %s\n' "${TOFU_ROOT}" "${SUMMARY}" > "tofu-drift-${TOFU_ROOT}.txt"
+        exit 2
+      else
+        exit "${rc}"
+      fi
+  artifacts:
+    paths:
+      - "tofu-drift-*.txt"
+    when: always
+    expire_in: 1 hour
+
+notify-tofu-weekly:
+  extends: .ntfy-base
+  needs:
+    - job: tofu-gitlab-apply
+      optional: true
+      artifacts: true
+    - job: tofu-drift
+      optional: true
+      artifacts: true
+  rules:
+    - if:
+        '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "tofu-weekly" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: always
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_TOFU_DRIFT == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: always
+  script:
+    - |
+      if [ "${TOFU_GITLAB_CHANGED:-false}" = "true" ]; then
+        send_ntfy \
+          "🔄 ${NTFY_APP_NAME} - OpenTofu GitLab Updated" \
+          "4" \
+          "key,tofu" \
+          "tofu/gitlab applied changes (e.g. bot PAT rotation). ${TOFU_GITLAB_SUMMARY:-}"
+      fi
+      DRIFT_FILES=(tofu-drift-*.txt)
+      if [ -e "${DRIFT_FILES[0]}" ]; then
+        DRIFT_SUMMARY="$(cat tofu-drift-*.txt)"
+        send_ntfy \
+          "⚠️ ${NTFY_APP_NAME} - OpenTofu Drift Detected" \
+          "4" \
+          "warning,tofu" \
+          "Drift detected in OpenTofu stacks:\n${DRIFT_SUMMARY}"
+      fi
+      if [ "${TOFU_GITLAB_CHANGED:-false}" != "true" ] && [ ! -e "${DRIFT_FILES[0]}" ]; then
+        echo "No OpenTofu rotation or drift detected; skipping ntfy notification."
+      fi
