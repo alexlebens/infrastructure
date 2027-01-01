@@ -272,7 +272,7 @@ locals {
     "DH_USERNAME" = {
       path   = "dockerhub/tokens/gitlab"
       key    = "DH_USERNAME"
-      masked = false
+      masked = true
     }
     "HF_TOKEN" = {
       path   = "huggingface/token"
@@ -307,7 +307,7 @@ locals {
     "NTFY_URL" = {
       path   = "cl01tl/ntfy/config"
       key    = "internal-endpoint"
-      masked = false
+      masked = true
     }
     "RENOVATE_DHI_TOKEN" = {
       path   = "dockerhub/tokens/renovate"
@@ -317,7 +317,7 @@ locals {
     "RENOVATE_DHI_USER" = {
       path   = "dockerhub/tokens/renovate"
       key    = "RENOVATE_DHI_USER"
-      masked = false
+      masked = true
     }
     "RENOVATE_GITHUB_COM_TOKEN" = {
       path   = "github/cl01tl-gitlab-renovate"
@@ -327,7 +327,7 @@ locals {
     "RENOVATE_REDIS_URL" = {
       path   = "cl01tl/gitlab/groups/homelab/env"
       key    = "RENOVATE_REDIS_URL"
-      masked = false
+      masked = true
     }
     "SSH_PORT" = {
       path   = "cl01tl/gitlab/groups/homelab/env"
@@ -342,7 +342,7 @@ locals {
     "SSH_USER" = {
       path   = "cl01tl/gitlab/groups/homelab/env"
       key    = "SSH_USER"
-      masked = false
+      masked = true
     }
   }
 }
