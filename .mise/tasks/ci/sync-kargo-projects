@@ -35,6 +35,7 @@ DEFAULT_SOURCE_BRANCH = "main"
 DEFAULT_TARGET_BRANCH = "manifests"
 DEFAULT_HUB_CLUSTER = "cl01tl"
 DEFAULT_OUTPUT_REL = "clusters/cl01tl/manifests/kargo-projects"
+RESERVED_MANIFEST_DIRS = frozenset({"kargo-projects"})
 
 COMMON_LABELS = {
     "app.kubernetes.io/instance": "kargo",
@@ -410,6 +411,33 @@ def render_tree(
     return files
 
 
+def prune_orphaned_manifests(
+    clusters_root: Path,
+    manifests_root: Path,
+    requested_cluster: str,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Remove rendered manifest dirs whose source Helm chart no longer exists."""
+    pruned: list[Path] = []
+    for cluster_path in discover_clusters(clusters_root, requested_cluster):
+        helm_dir = cluster_path / "helm"
+        active_charts = {
+            p.name for p in helm_dir.iterdir() if p.is_dir() and (p / "Chart.yaml").is_file()
+        }
+        cluster_manifests_dir = manifests_root / cluster_path.name / "manifests"
+        if not cluster_manifests_dir.is_dir():
+            continue
+        for entry in sorted(cluster_manifests_dir.iterdir()):
+            if not entry.is_dir():
+                continue
+            if entry.name in active_charts or entry.name in RESERVED_MANIFEST_DIRS:
+                continue
+            pruned.append(entry)
+            if not dry_run:
+                shutil.rmtree(entry)
+    return pruned
+
+
 def write_github_output(key: str, value: str) -> None:
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
@@ -441,6 +469,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--source-branch", default=DEFAULT_SOURCE_BRANCH)
     parser.add_argument("--target-branch", default=DEFAULT_TARGET_BRANCH)
     parser.add_argument(
+        "--prune-manifests-root",
+        type=Path,
+        default=None,
+        help="Optional root clusters/ dir containing rendered manifests to prune orphans from",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Report what would be written without modifying disk",
@@ -468,6 +502,17 @@ def main() -> int:
         print(f"Would generate {len(rendered)} files for cluster(s): {', '.join(clusters)}")
         for rel in sorted(rendered):
             print(f"  {args.output_dir / rel}")
+        if args.prune_manifests_root is not None:
+            orphans = prune_orphaned_manifests(
+                clusters_root=args.clusters_root,
+                manifests_root=args.prune_manifests_root,
+                requested_cluster=args.cluster,
+                dry_run=True,
+            )
+            if orphans:
+                print(f"Would prune {len(orphans)} orphaned manifest dir(s):")
+                for orphan in orphans:
+                    print(f"  {orphan}")
         return 0
 
     existing: dict[str, str] = {}
@@ -478,28 +523,43 @@ def main() -> int:
                 continue
             existing[rel] = path.read_text(encoding="utf-8")
 
-    changed = existing != rendered
+    kargo_changed = existing != rendered
+    if kargo_changed:
+        if args.cluster == "all":
+            if args.output_dir.exists():
+                shutil.rmtree(args.output_dir)
+        else:
+            cluster_out = args.output_dir / args.cluster
+            if cluster_out.exists():
+                shutil.rmtree(cluster_out)
+
+        for rel, content in sorted(rendered.items()):
+            dest = args.output_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+        print(f">> Generated {len(rendered)} Kargo manifest file(s) in {args.output_dir}.")
+    else:
+        print(">> No Kargo project/stage manifest changes detected.")
+
+    pruned: list[Path] = []
+    if args.prune_manifests_root is not None:
+        pruned = prune_orphaned_manifests(
+            clusters_root=args.clusters_root,
+            manifests_root=args.prune_manifests_root,
+            requested_cluster=args.cluster,
+            dry_run=False,
+        )
+        if pruned:
+            print(f">> Pruned {len(pruned)} orphaned manifest dir(s):")
+            for orphan in pruned:
+                print(f"  {orphan}")
+        else:
+            print(">> No orphaned manifest directories detected.")
+
+    changed = kargo_changed or bool(pruned)
     write_github_output("changes-detected", "true" if changed else "false")
     write_github_output("file-count", str(len(rendered)))
-
-    if not changed:
-        print(">> No Kargo project/stage manifest changes detected.")
-        return 0
-
-    if args.cluster == "all":
-        if args.output_dir.exists():
-            shutil.rmtree(args.output_dir)
-    else:
-        cluster_out = args.output_dir / args.cluster
-        if cluster_out.exists():
-            shutil.rmtree(cluster_out)
-
-    for rel, content in sorted(rendered.items()):
-        dest = args.output_dir / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
-
-    print(f">> Generated {len(rendered)} Kargo manifest file(s) in {args.output_dir}.")
     return 0
 
 
