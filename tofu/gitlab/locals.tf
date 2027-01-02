@@ -61,7 +61,7 @@ locals {
       description = "Archived or superseded items"
     }
     "Automated" = {
-      color       = "#b63131ff"
+      color       = "#b63131"
       description = "Automated CI updates and maintenance"
     }
     "Backlog" = {
@@ -97,7 +97,7 @@ locals {
       description = "Eligible for automatic merge when pipeline succeeds"
     }
     "chart" = {
-      color       = "#0f1689"
+      color       = "#161da4"
       description = "Helm chart updates"
     }
     "dependency" = {
@@ -105,11 +105,11 @@ locals {
       description = "General dependency updates"
     }
     "docker" = {
-      color       = "#2496ed"
+      color       = "#4084b8"
       description = "Container image and Dockerfile updates"
     }
     "github-releases" = {
-      color       = "#24292e"
+      color       = "#465d73"
       description = "GitHub release version updates"
     }
     "github-tags" = {

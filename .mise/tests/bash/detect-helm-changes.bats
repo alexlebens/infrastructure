@@ -226,6 +226,7 @@ _run_detect() {
   run yq eval '.' "${pipeline_file}"
   assert_success
 
+  assert_equal "$(yq eval '.variables.SCHEMA_DIR' "${pipeline_file}")" ".cache/schemas"
   assert_equal "$(yq eval 'has("prepare-schemas:cl01tl")' "${pipeline_file}")" "true"
   assert_equal "$(yq eval 'has("prepare-schemas:other")' "${pipeline_file}")" "true"
   assert_equal "$(yq eval 'has("test-chart:cl01tl/alpha")' "${pipeline_file}")" "true"
