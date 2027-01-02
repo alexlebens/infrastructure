@@ -2,6 +2,11 @@
 #MISE description="Validate changed Helm charts in CI (lint, render, schema, dry-run, Trivy, Harbor, ArgoCD, dashboards)"
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || (cd -- "$SCRIPT_DIR/../../.." &>/dev/null && pwd -P))}"
+# shellcheck source=../../lib/ci-timing.sh
+source "${REPO_ROOT}/.mise/lib/ci-timing.sh"
+
 CHARTS="${CHANGED_CHARTS:-}"
 SCHEMA_DIR="${SCHEMA_DIR:-${PWD}/.cache/schemas}"
 if [[ "${SCHEMA_DIR}" != /* ]]; then
@@ -12,6 +17,7 @@ SCHEMA_CLUSTER=""
 KC_TMP=""
 
 cleanup() {
+  ci_timing_summary
   if [ -n "${KC_TMP}" ] && [ -f "${KC_TMP}" ]; then
     rm -f "${KC_TMP}"
   fi
@@ -103,33 +109,34 @@ fi
 for target in ${CHARTS}; do
   CLUSTER="${target%%/*}"
   CHART="${target#*/}"
+  ci_timing_init "${CLUSTER}/${CHART}"
   resolve_cluster_kubeconfig "${CLUSTER}"
 
   echo "================================================================================"
   echo ">> Validating ${CLUSTER}/${CHART}"
   echo "================================================================================"
-  mise run helm:repo --cluster "${CLUSTER}" --chart "${CHART}"
-  mise run helm:dep --cluster "${CLUSTER}" --chart "${CHART}"
-  mise run helm:lint --cluster "${CLUSTER}" --chart "${CHART}"
-  mise run helm:render --cluster "${CLUSTER}" --chart "${CHART}" --skip-repo-add
+  ci_run_step "helm:repo" mise run helm:repo --cluster "${CLUSTER}" --chart "${CHART}"
+  ci_run_step "helm:dep" mise run helm:dep --cluster "${CLUSTER}" --chart "${CHART}"
+  ci_run_step "helm:lint" mise run helm:lint --cluster "${CLUSTER}" --chart "${CHART}"
+  ci_run_step "helm:render" mise run helm:render --cluster "${CLUSTER}" --chart "${CHART}" --skip-repo-add
 
   if [ -n "${KUBECONFIG:-}" ]; then
     CLUSTER_SCHEMA_DIR="${SCHEMA_DIR}/${CLUSTER}"
     mkdir -p "${CLUSTER_SCHEMA_DIR}"
     if ! ls "${CLUSTER_SCHEMA_DIR}"/*.json >/dev/null 2>&1; then
-      SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run kube:generate-schemas --cluster "${CLUSTER}"
+      ci_run_step "kube:generate-schemas" env SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run kube:generate-schemas --cluster "${CLUSTER}"
     fi
-    SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
-    mise run check:kubectl --cluster "${CLUSTER}" --chart "${CHART}"
+    ci_run_step "check:kubeconform" env SCHEMA_DIR="${CLUSTER_SCHEMA_DIR}" mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
+    ci_run_step "check:kubectl" mise run check:kubectl --cluster "${CLUSTER}" --chart "${CHART}"
   else
-    mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
+    ci_run_step "check:kubeconform" mise run check:kubeconform --cluster "${CLUSTER}" --chart "${CHART}"
   fi
 
-  mise run check:trivy --cluster "${CLUSTER}" --chart "${CHART}"
-  mise run ci:harbor-warm --cluster "${CLUSTER}" --chart "${CHART}"
+  ci_run_step "check:trivy" mise run check:trivy --cluster "${CLUSTER}" --chart "${CHART}"
+  ci_run_step "ci:harbor-warm" mise run ci:harbor-warm --cluster "${CLUSTER}" --chart "${CHART}"
 
   if [ -n "${ARGOCD_AUTH_TOKEN:-}" ] && [ -n "${ARGOCD_URL:-}" ]; then
-    mise run ci:argocd-diff \
+    ci_run_step "ci:argocd-diff" mise run ci:argocd-diff \
       --cluster "${CLUSTER}" \
       --chart "${CHART}" \
       --server "${ARGOCD_URL}" \
@@ -137,6 +144,8 @@ for target in ${CHARTS}; do
   fi
 
   if [ -d "clusters/${CLUSTER}/helm/${CHART}/dashboards" ]; then
-    mise run check:dashboards --cluster "${CLUSTER}" --chart "${CHART}"
+    ci_run_step "check:dashboards" mise run check:dashboards --cluster "${CLUSTER}" --chart "${CHART}"
   fi
+
+  ci_timing_summary
 done
